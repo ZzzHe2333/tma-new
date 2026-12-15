@@ -1,0 +1,47 @@
+__pycache__/
+.pytest_cache/
+.venv/
+build/
+dist/
+dist-*/
+/releases/
+/ZzzHeTMA/
+/local-admin/
+*.spec
+!ZzzHe TMA Analysis.spec
+*.tmas
+artifacts/
+
+# 运行期日志与临时目录
+*.log
+tmptw8wbkwb/
+fontlist-*.json
+
+# 可再生成的解析中间产物（体积大，不入库）
+analysis/winua_strings.txt
+
+# 实验数据、截图、逆向分析资料、旧版脚本与测试（不入库）
+测试文件/
+analysis/
+power/
+tests/
+/*.png
+
+# Local-only profiles, private documentation and test artifacts
+company.json
+sample-rules.json
+settings.json
+*.p9m
+*.P9M
+*.pfx
+*.p12
+*.key
+*.zzzhetma
+/qa-*/
+/docs/sample-identity-internal.md
+/docs/windows-release-signing.md
+/tools/local_windows_signing.ps1
+/tools/sign_windows_local.ps1
+/tools/verify_local_release.py
+/tma_app/bundled_channel.py
+/tma_app/_local_channel.py
