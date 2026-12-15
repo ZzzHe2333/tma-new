@@ -2,6 +2,11 @@ name: Build Windows package
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_1211:
+        description: Publish the verified 1.2.11 package
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -59,3 +64,27 @@ jobs:
             cloud-artifacts/*.zip.sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Release v1.2.11' || inputs.publish_1211)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ZzzHe-TMA-Analysis-Windows
+          path: package
+      - name: Publish verified Windows package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd package
+          zip=ZzzHe-TMA-Analysis-1.2.11.zip
+          sha256sum --check "$zip.sha256"
+          gh release create v1.2.11 "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
+            --title 'ZzzHe TMA Analysis 1.2.11' --notes-file ../docs/release-1.2.11.md
