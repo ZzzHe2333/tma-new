@@ -13,6 +13,9 @@ on:
       - 'tma_app/piliang_batch_xy.pxi'
       - 'ZzzHe TMA Analysis.spec'
       - 'tools/build_windows.ps1'
+      - 'tools/self_sign.py'
+      - 'tools/verify_self_signed.ps1'
+      - 'tools/WinTrustProbe.cs'
       - 'tools/package_cloud_windows.py'
       - 'config/release-signing.example.json'
 
@@ -39,7 +42,7 @@ jobs:
       - name: Install build dependencies
         run: python -m pip install -r requirements.txt -r requirements-native.txt "PyInstaller>=6.9,<7"
 
-      - name: Build unsigned Windows application
+      - name: Build and self-sign Windows application
         shell: pwsh
         run: |
           & .\tools\build_windows.ps1 -DistPath dist-cloud -SigningConfig config/release-signing.example.json -SkipLegacyScripts

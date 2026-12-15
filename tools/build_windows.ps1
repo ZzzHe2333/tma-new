@@ -10,7 +10,8 @@ if ($LocalTestSigning) {
 } else {
     if (-not $SigningConfig) { $SigningConfig = Get-TmaSigningConfigPath }
     Initialize-TmaSigningConfig $SigningConfig | Out-Null
-    Get-TmaSigningPlan (Read-TmaSigningConfig $SigningConfig) -RequireSignature:$RequireSignature | Out-Null
+    $signingPlan = Get-TmaSigningPlan (Read-TmaSigningConfig $SigningConfig) -RequireSignature:$RequireSignature
+    if (-not $signingPlan.Enabled -and -not $signingPlan.Tool) { throw 'Windows SDK SignTool is required for self-signing.' }
 }
 $distributionPath = if ([IO.Path]::IsPathRooted($DistPath)) { $DistPath } else { Join-Path $projectPath $DistPath }
 $packagePath = Join-Path $distributionPath 'ZzzHe TMA Analysis'
@@ -40,8 +41,12 @@ try {
     & $pythonExecutable -c 'import sys; from tools.build_t1_t2_h_standalone import build; build(sys.argv[1])' (Join-Path $packagePath 'T1-T2-H\extract_t1_t2_h.py')
     if ($LASTEXITCODE -ne 0) { throw 'Standalone T1/T2/H script build failed' }
     # Signing is the final binary mutation. Hashes are generated afterwards.
+    $env:PATH = $buildOriginalPath
     if ($LocalTestSigning) {
         Invoke-TmaLocalReleaseSigning -PackagePath $packagePath -ConfigPath $SigningConfig | ConvertTo-Json -Depth 4
+    } elseif (-not $signingPlan.Enabled) {
+        & $pythonExecutable -m tools.self_sign $signingPlan.Tool $packagePath
+        if ($LASTEXITCODE -ne 0) { throw 'Self-signing failed. Do not publish this build.' }
     } else {
         Invoke-TmaReleaseSigning -PackagePath $packagePath -ConfigPath $SigningConfig -RequireSignature:$RequireSignature | ConvertTo-Json -Depth 4
     }

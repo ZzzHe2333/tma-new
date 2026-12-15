@@ -4,7 +4,7 @@
 
 在「帮助 → 检查更新」可从 GitHub Releases 检查和下载新版。代理可填 `http://127.0.0.1:7897`，下载加速地址可填带 `{url}` 的 HTTPS 模板。下载完成后校验 GitHub 记录的 SHA-256，再保存 ZIP；解压到新目录后启动新版。发布时需在 GitHub Release 上传 `ZzzHe-TMA-Analysis-<版本>.zip`，标签格式为 `<版本>` 或 `v<版本>`。
 
-云端打包在「Actions → Build Windows package」点击「Run workflow」。构建成功后，在该次运行的 Artifacts 下载 `ZzzHe-TMA-Analysis-Windows`，其中包含版本 ZIP 和 SHA-256 校验文件。云端构建使用未签名配置，企业微信通知可在安装后自行配置。
+云端打包在「Actions → Build Windows package」点击「Run workflow」。构建成功后，在该次运行的 Artifacts 下载 `ZzzHe-TMA-Analysis-Windows`，其中包含版本 ZIP 和 SHA-256 校验文件。每次云端构建都会生成临时自签名证书，随包提供公钥证书 `Publisher.cer`。Windows 默认不信任该证书，仍可能显示 SmartScreen 提示。企业微信通知可在安装后自行配置。
 
 1.1.31：批量结果按生产号排序，Excel 新增文件名列。
 

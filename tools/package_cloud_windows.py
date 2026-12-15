@@ -53,9 +53,18 @@ def package_build(dist, output):
     forbidden = {"company.json", "sample-rules.json", "settings.json", "channel.bin", "user.json"}
     if any(file.name.lower() in forbidden for file in package.rglob("*")):
         raise ValueError("Private configuration detected in the distribution")
+    # Reject a local EXE even if its companion directory was removed.
+    from PyInstaller.archive.readers import CArchiveReader
+    if "local_defaults" in CArchiveReader(str(executable)).toc:
+        raise ValueError("Private runtime hook detected in the distribution")
     report = json.loads((package / "release-security.json").read_text(encoding="utf-8-sig"))
-    if report["signing_enabled"] or report["signature_status"] != "NotSigned":
-        raise ValueError("The cloud build must use the unsigned configuration")
+    if not report["signing_enabled"] or report["signature_status"] != "SelfSigned":
+        raise ValueError("Expected a self-signed cloud build")
+    from tools.self_sign import verify
+    certificate = package / "Publisher.cer"
+    if sha256(certificate) != report["certificate_sha256"]:
+        raise ValueError("Publisher certificate mismatch")
+    verify(executable, certificate)
     if report["sha256"] != sha256(executable):
         raise ValueError("Executable hash does not match the build report")
     check_startup(executable)
