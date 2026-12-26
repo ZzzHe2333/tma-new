@@ -76,7 +76,7 @@ async def transport_checks(settings, files, directory):
                     raise AssertionError("批量任务超时")
 
                 status = await call("tma_status")
-                assert status["version"] == __version__ and status["algorithm"] == "V233"
+                assert status["version"] == __version__ and status["algorithm"] == "V234"
                 assert "token" not in status
                 bad = await session.call_tool("tma_batch_analyze", {"files": ["relative.001"]})
                 assert bad.isError
@@ -95,7 +95,7 @@ async def transport_checks(settings, files, directory):
                 for row, file in zip(job["rows"], request):
                     reference = calculate_file(file)
                     assert all(row[key] == reference[key] for key in ("T1", "T2", "H"))
-                checks.append("batch_v233_order_duplicate_identity_mass_match")
+                checks.append("batch_v234_order_duplicate_identity_mass_match")
                 xlsx = next(item["path"] for item in job["artifacts"] if item["type"] == "xlsx")
                 book = load_workbook(xlsx, data_only=True)
                 sheet = book.active

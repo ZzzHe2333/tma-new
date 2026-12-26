@@ -1,5 +1,5 @@
 """Explicit per-curve weighing confirmation for mass-normalized overlays."""
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import Qt, QTimer, Slot, QSignalBlocker
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QLabel,QTableWidget,QTableWidgetItem,
     QHeaderView,QLineEdit,QCheckBox,QDialogButtonBox,QPushButton,QHBoxLayout)
 
@@ -56,6 +56,11 @@ class MassNormalizationDialog(QDialog):
         bottom.addWidget(self.restore_button);bottom.addStretch()
         self.refresh_button=QPushButton('刷新 m')
         self.refresh_button.clicked.connect(lambda:self.auto_read(force=True));bottom.addWidget(self.refresh_button)
+        self.confirm_button=QPushButton('一键确认')
+        self.confirm_button.setAutoDefault(False)
+        self.confirm_button.setToolTip('仅勾选“使用的 m”有效且尚未确认的行，跳过空白和无效值。')
+        self.confirm_button.clicked.connect(self.confirm_available)
+        bottom.addWidget(self.confirm_button)
         self.buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('应用统一化')
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
@@ -81,11 +86,23 @@ class MassNormalizationDialog(QDialog):
             values[uid]=value
         return values
 
+    def confirm_available(self):
+        for edit,check in zip(self.edits,self.checks):
+            if check.isChecked():continue
+            try:core.validate_mass(float(edit.text().strip()))
+            except (ValueError,OverflowError):continue
+            with QSignalBlocker(check):
+                check.setChecked(True)
+        self.update_validity()
+
     def update_validity(self,*args):
+        pending=False
         for row,edit in enumerate(self.edits):
             try:factor=core.TARGET_MASS_MG/core.validate_mass(float(edit.text().strip()));text=f'{factor:.6g} ×'
             except (ValueError,OverflowError):text='—'
+            else:pending |= not self.checks[row].isChecked()
             self.table.item(row,3).setText(text)
+        self.confirm_button.setEnabled(pending)
         try:self.masses();valid=True
         except ValueError:valid=False
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
@@ -133,7 +150,7 @@ class MassNormalizationDialog(QDialog):
         self.stop_lookup()
         if error:self.lookup_status.setText(error);return
         count=sum(bool(self.table.item(i,1).text()) for i in range(len(self.curves)))
-        self.lookup_status.setText(f'已自动读取 {count}/{len(self.curves)} 条 m；请逐条核对并确认。缺失项可手动填写。')
+        self.lookup_status.setText(f'已自动读取 {count}/{len(self.curves)} 条 m。核对后可一键确认，缺失项可手动填写。')
         if self._using_stale:self.lookup_status.setText(self.lookup_status.text()+' 数据源暂不可用，当前采用已有缓存。')
 
     def accept(self):

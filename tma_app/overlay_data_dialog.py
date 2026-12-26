@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDi
     QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from . import overlay_data as data
-from .mass_normalization import known_mass_mg
 from .particle_viewer import DistributionPreview, ParticleViewerDialog
 from .path_settings import particle_folder
 from .service_jobs import ServiceJob
@@ -19,18 +18,7 @@ class OverlayDataDialog(QDialog):
         self.setWindowTitle('叠图 · 获取数据')
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self.selections = selections
-        self.rows = []
-        seen = set()
-        for curve in curves:
-            ds = curve.dataset
-            if ds.document_key in seen:
-                continue
-            seen.add(ds.document_key)
-            self.rows.append(dict(key=ds.document_key, name=ds.path.stem, path=str(ds.path),
-                                  file=str(ds.path), sample_name=curve.sample_name,
-                                  archive_dataset=ds if ds.archive_origin else None,
-                                  known_mass=curve.mass_normalization_mg or known_mass_mg(curve),
-                                  particle=selections.get(ds.document_key, {}), notes=[]))
+        self.rows = data.sample_rows(curves, selections)
         self.next_index = 0
         self.jobs = set()
         self.closed = False

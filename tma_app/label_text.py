@@ -6,6 +6,7 @@ from matplotlib.transforms import Bbox
 class ResultAnnotation(Annotation):
     _custom_text = None
     _markdown = False
+    _block = None
 
     def generated_text(self):
         text = self.get_text()
@@ -19,17 +20,21 @@ class ResultAnnotation(Annotation):
     def _rich_caption(self):
         from .markdown_caption import MarkdownCaption
         key = (self.caption(), tuple(self.get_fontfamily()), self.get_fontsize(),
-               self.get_fontweight(), self.get_fontstyle(), self.get_color())
+               self.get_fontweight(), self.get_fontstyle(), self.get_color(), self._block)
         if getattr(self, "_rich_key", None) != key:
             self._rich = MarkdownCaption(*key)
             self._rich_key = key
         return self._rich
 
     def _get_layout(self, renderer):
-        if self._markdown:
+        if self._markdown or self._block:
             rich = self._rich_caption()
             scale = renderer.points_to_pixels(1)
             # Result captions use left/baseline anchoring in offset points.
+            if self._block and self.axes:
+                bounds = self.axes.bbox
+                scale *= max(.001, min(1, (bounds.width-10)/(scale*rich.width),
+                                       (bounds.height-10)/(scale*rich.height)))
             return Bbox.from_bounds(0, -rich.descent * scale,
                                     rich.width * scale, rich.height * scale), [], rich.descent * scale
         caption = self.caption()
@@ -40,7 +45,7 @@ class ResultAnnotation(Annotation):
 
     def draw(self, renderer):
         super().draw(renderer)
-        if self._markdown and self.get_visible() and self._check_xy(renderer) and self.get_text():
+        if (self._markdown or self._block) and self.get_visible() and self._check_xy(renderer) and self.get_text():
             self._rich_caption().draw(renderer, Text.get_window_extent(self, renderer), self.figure)
 
 
@@ -50,11 +55,11 @@ def annotate(axis, text, xy, **kwargs):
     return label
 
 
-def text_dialog(parent, title, prompt, *, markdown=False, text_color=None):
+def text_dialog(parent, title, prompt, *, markdown=False, text_color=None, dialog_type=None):
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import QCheckBox, QColorDialog, QHBoxLayout, QInputDialog, QPushButton
 
-    dialog = QInputDialog(parent)
+    dialog = (dialog_type or QInputDialog)(parent)
     dialog.setWindowTitle(title)
     dialog.setOption(QInputDialog.InputDialogOption.UsePlainTextEditForTextInput)
     dialog.setLabelText(prompt)

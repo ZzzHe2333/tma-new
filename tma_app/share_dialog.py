@@ -25,7 +25,7 @@ class SharingSettingsDialog(QDialog):
         self.setObjectName('SharingSettingsDialog')
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
-        self.resize(620, 390)
+        self.resize(620, 550)
         layout = QVBoxLayout(self)
         title = QLabel('配置图片的分享渠道')
         title.setStyleSheet('font-size:18px; color:#765d86; font-weight:bold')
@@ -50,6 +50,18 @@ class SharingSettingsDialog(QDialog):
         self.clear_webhook = QCheckBox('清除已保存的 Webhook'); form.addRow('', self.clear_webhook)
         hint = QLabel('Webhook 按当前 Windows 用户加密保存。保存设置不会发送消息。')
         hint.setWordWrap(True); form.addRow(hint); layout.addWidget(group)
+        group = QGroupBox('Telegram (TG) · PNG 原图')
+        form = QFormLayout(group)
+        self.tg_token = QLineEdit()
+        self.tg_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tg_token.setPlaceholderText('BotFather 提供的机器人令牌')
+        self.tg_chat = QLineEdit()
+        self.tg_chat.setPlaceholderText('数字 ID（群组保留负号）或 @频道用户名')
+        form.addRow('Bot Token', self.tg_token)
+        form.addRow('Chat ID', self.tg_chat)
+        self.clear_tg = QCheckBox('清除已保存的 Telegram 配置')
+        form.addRow('', self.clear_tg)
+        layout.addWidget(group)
         self.feedback = QLabel(); self.feedback.setWordWrap(True); layout.addWidget(self.feedback)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText('保存')
@@ -57,7 +69,7 @@ class SharingSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
         self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
         self._controls = (self.mounts, self.add_button, self.folder, self.overwrite,
-                          self.webhook, self.clear_webhook, self.save_button)
+                          self.webhook, self.clear_webhook, self.tg_token, self.tg_chat, self.clear_tg, self.save_button)
         from .sharing_jobs import load_form
         self.start_job('load', load_form, (self._primary,))
 
@@ -81,7 +93,8 @@ class SharingSettingsDialog(QDialog):
         from .sharing_jobs import save_form
         options = dict(mount_id=self.mounts.currentData(), folder=self.folder.text(),
             overwrite=self.overwrite.isChecked(), webhook=self.webhook.text(),
-            clear_webhook=self.clear_webhook.isChecked())
+            clear_webhook=self.clear_webhook.isChecked(), token=self.tg_token.text(),
+            chat=self.tg_chat.text(), clear_telegram=self.clear_tg.isChecked())
         self.start_job('save', save_form, (self._primary, options))
 
     def update_controls(self):
@@ -108,6 +121,9 @@ class SharingSettingsDialog(QDialog):
             self.reload_mounts(config['mount_id'], mounts)
             self.folder.setText(config['folder']); self.overwrite.setChecked(config['overwrite'])
             self.webhook.setPlaceholderText('已配置，留空保留' if config['webhook'] else 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…')
+            if config.get('telegram'):
+                for field in (self.tg_token, self.tg_chat):
+                    field.setPlaceholderText('已加密保存，两项留空保留，更新请同时填写')
             self._ready = True; self.feedback.clear()
         elif self._operation == 'mount':
             self.reload_mounts(self._selected_mount, result['value']['mounts'])
@@ -159,7 +175,9 @@ class ShareDialog(QDialog):
         row.addWidget(self.filename, 1); layout.addLayout(row)
         row = QHBoxLayout(); row.addWidget(QLabel('发送到'))
         self.dav = QCheckBox('WebDAV 云盘'); self.wecom = QCheckBox('企业微信')
-        row.addWidget(self.dav); row.addWidget(self.wecom); row.addStretch(); layout.addLayout(row)
+        self.telegram = QCheckBox('Telegram (TG)')
+        self.telegram.setEnabled(False)
+        row.addWidget(self.dav); row.addWidget(self.wecom); row.addWidget(self.telegram); row.addStretch(); layout.addLayout(row)
         self.dav.setEnabled(False); self.wecom.setEnabled(False)
         self.feedback = QPlainTextEdit(); self.feedback.setReadOnly(True); self.feedback.setMaximumHeight(90)
         self.feedback.setPlaceholderText('选择渠道后点击分享；每次点击仅发送一次。'); layout.addWidget(self.feedback)
@@ -184,7 +202,7 @@ class ShareDialog(QDialog):
             self.update_preview()
             self.update_controls()
             self.info.setText(f'当前图像快照 · {self.pixmap.width()} × {self.pixmap.height()} · {len(self.png)/1024:.0f} KB · PNG\n'
-                              '保留批注与白边。企业微信大图自动缩小；WebDAV 上传原图。')
+                              '保留批注与白边。企业微信大图自动缩小，WebDAV 和 Telegram 发送 PNG 原图。')
         except Exception:
             self.preview.setText('图片生成失败')
             self.feedback.appendPlainText('请先关闭此窗口，检查当前图像后重新分享。')
@@ -203,6 +221,7 @@ class ShareDialog(QDialog):
         self.filename.setEnabled(active)
         self.dav.setEnabled(active and self._configuration_ready)
         self.wecom.setEnabled(active and self._configuration_ready)
+        self.telegram.setEnabled(active and self._configuration_ready)
 
     def refresh_configuration(self):
         from .path_settings import config_path
@@ -225,6 +244,7 @@ class ShareDialog(QDialog):
         else:
             config = result['value']
             self.dav.setChecked(bool(config['mount_id'])); self.wecom.setChecked(bool(config['webhook']))
+            self.telegram.setChecked(bool(config.get('telegram')))
             self._configuration_ready = True
             self.feedback.setPlaceholderText('选择渠道后点击分享；每次点击仅发送一次。')
         self.update_controls()
@@ -249,7 +269,7 @@ class ShareDialog(QDialog):
                 raise ValueError('请填写有效的图片文件名，不包含路径')
             if not name.lower().endswith('.png'): name += '.png'
             self.filename.setText(name)
-            if not self.dav.isChecked() and not self.wecom.isChecked(): raise ValueError('请选择至少一个分享渠道')
+            if not any(box.isChecked() for box in (self.dav, self.wecom, self.telegram)): raise ValueError('请选择至少一个分享渠道')
         except (ValueError, OSError) as exc:
             self.feedback.appendPlainText(str(exc)); return
         from .path_settings import config_path
@@ -259,7 +279,7 @@ class ShareDialog(QDialog):
         self.feedback.clear(); self.feedback.appendPlainText('正在准备分享配置…')
         self._pending_name = name
         job = self._preparation_job = ServiceJob(prepare_targets,
-            (config_path(), self.dav.isChecked(), self.wecom.isChecked()), self)
+            (config_path(), self.dav.isChecked(), self.wecom.isChecked(), self.telegram.isChecked()), self)
         job.done.connect(self.prepared); job.start()
 
     def prepared(self, result):
@@ -289,7 +309,7 @@ class ShareDialog(QDialog):
                 self.busy = False; self.timer.stop()
                 self.update_controls()
                 return
-            channel = 'WebDAV' if value['channel'] == 'webdav' else '企业微信'
+            channel = {'webdav': 'WebDAV', 'wecom': '企业微信', 'telegram': 'Telegram'}[value['channel']]
             if value['ok'] and not getattr(self, '_achievement_shared', False):
                 from .achievement_ui import record
                 record(self.owner, 'shares'); self._achievement_shared = True

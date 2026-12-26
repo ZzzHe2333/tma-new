@@ -172,7 +172,7 @@ def verify_batch(window, output, paths):
         assert all(hashlib.sha256(p.read_bytes()).hexdigest() == before[str(p)] for p in paths)
         report["checks"].append("source_inputs_unchanged")
         report.update(status="passed", rows=len(dialog.rows), batches=len({row["batch_id"] for row in dialog.rows}),
-                      algorithm="V233", algorithm_source_sha256=backend.original.SOURCE_SHA256)
+                      algorithm="V234", algorithm_source_sha256=backend.original.ALGORITHM_SHA256)
     except Exception as exc:
         report.update(error=str(exc), traceback=traceback.format_exc())
         raise

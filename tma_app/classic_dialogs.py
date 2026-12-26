@@ -222,6 +222,8 @@ class RescaleDialog(QDialog):
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         buttons.helpRequested.connect(lambda: self.error.setText("起点须小于止点，间隔须为正数。标值间隔控制数字标签，刻度间隔控制小刻度；标值偏移只改变显示数字（刻度值＋偏移），不修改数据。"))
         layout.addWidget(buttons)
+        self.background_button = buttons.addButton("背景设置…", QDialogButtonBox.ButtonRole.ActionRole)
+        self.background_button.clicked.connect(lambda: owner.show_plot_background(self))
         if selected in self.fields and self.fields[selected][0].isEnabled():
             self.fields[selected][0].setFocus(); self.fields[selected][0].selectAll()
 

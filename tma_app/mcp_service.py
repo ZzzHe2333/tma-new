@@ -229,7 +229,7 @@ def create_http_app(settings, jobs, active):
     @server.tool(annotations=read)
     def tma_status() -> dict:
         """查看应用版本、批量算法、已配置的 M 路径和服务状态，不访问桌面曲线。"""
-        return {"app": APP_NAME, "version": __version__, "algorithm": "V233", "transport": "streamable-http",
+        return {"app": APP_NAME, "version": __version__, "algorithm": "V234", "transport": "streamable-http",
                 "endpoint": endpoint(settings["port"]), "mass_source": path_settings.mass_source(),
                 "max_files_per_batch": 1000, "history": "服务内存中最近 20 个任务，与桌面本次运行批次独立"}
 

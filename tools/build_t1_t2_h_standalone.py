@@ -65,7 +65,7 @@ python extract_t1_t2_h.py "D:\\data" --recursive --csv results.csv --quiet
 可选 --plot-dir plots：按原脚本十字、两温度、水平基线、高度箭头绘图，需安装 matplotlib。
 升降温循环需明确 --sample-start 0 --sample-stop 1000（0 起算，起点含、终点不含）。
 
-算法逐函数原样提取自用户提供的 power/tma_super_max_v219.py，包含其内部 v233 修订。
+算法逐函数原样提取自用户提供的 power/tma_super_max_v234.py。
 T1/T2 单位 °C；H1/H2/H 单位 µm；H=H2-H1；area 为原曲线 T1~T2 积分，µm·°C。
 沿用原算法：温度排序、重复温度取平均、端点插值；没有温度 warp、mg 修正或单调修复。
 原始文件只读。识别失败会写入 errors 并返回非零退出码，CSV 也记录失败文件。

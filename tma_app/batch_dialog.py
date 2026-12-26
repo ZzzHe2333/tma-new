@@ -81,7 +81,7 @@ class BatchDialog(QDialog):
         self.resize(940, 570)
         self.setMinimumSize(760, 450)
         layout = QVBoxLayout(self)
-        self.hint = QLabel("导入即计算 · V233 算法 · 批次仅保留到本次应用关闭\n先显示全部 T1 / T2 / H，再匹配 M（mg）；M 未匹配时留空，已算出的结果仍可出图、导出和复制。")
+        self.hint = QLabel("导入即计算 · V234 算法 · 批次仅保留到本次应用关闭\n先显示全部 T1 / T2 / H，再匹配 M（mg）；M 未匹配时留空，已算出的结果仍可出图、导出和复制。")
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         filters = QHBoxLayout()

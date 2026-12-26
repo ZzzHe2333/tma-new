@@ -18,7 +18,16 @@ class _LabelDocument(QTextDocument):
 
 
 class MarkdownCaption:
-    def __init__(self, source, families, size, weight, style, color):
+    def __init__(self, source, families, size, weight, style, color, block=None):
+        self._image = None
+        self._scale = None
+        if block and block['type']=='image':
+            from .plot_background import pixels
+            self.array=pixels(block['png'])
+            self.width=block['width']
+            self.height=self.width*self.array.shape[0]/self.array.shape[1]
+            self.descent=0
+            return
         self.device = QImage(1, 1, QImage.Format.Format_RGBA8888)
         self.device.setDotsPerMeterX(2835)  # 72 dpi: document units are points.
         self.device.setDotsPerMeterY(2835)
@@ -32,8 +41,20 @@ class MarkdownCaption:
         self.document.setDefaultFont(font)
         self.document.setDocumentMargin(0)
         flags = QTextDocument.MarkdownFeature
-        self.document.setMarkdown(source, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
-        self.document.setTextWidth(min(600, max(1, self.document.idealWidth() + 1)))
+        if block:
+            from html import escape
+            border=int(block['lines'])
+            rows=[]
+            for i,row in enumerate(block['cells']):
+                tag='th' if i==0 and block['header'] else 'td'
+                bg='#eaf1f5' if tag=='th' else '#ffffff'
+                cells=''.join(f'<{tag} bgcolor="{bg}" align="center">{escape(cell).replace(chr(10),"<br>")}</{tag}>' for cell in row)
+                rows.append('<tr>'+cells+'</tr>')
+            self.document.setHtml(f'<table width="100%" cellspacing="0" cellpadding="3" border="{border}" style="border-collapse:collapse;border-color:#64748b">'+''.join(rows)+'</table>')
+            self.document.setTextWidth(block['width'])
+        else:
+            self.document.setMarkdown(source, flags.MarkdownDialectGitHub | flags.MarkdownNoHTML)
+            self.document.setTextWidth(min(600, max(1, self.document.idealWidth() + 1)))
         self.width = self.document.size().width()
         self.height = max(1, self.document.size().height())
         self.descent = QFontMetricsF(font, self.device).descent()
@@ -43,6 +64,12 @@ class MarkdownCaption:
         self._image = None
 
     def draw(self, renderer, bbox, figure):
+        if hasattr(self,'array'):
+            artist=BboxImage(bbox,origin='upper',interpolation='bilinear')
+            artist.set_figure(figure)
+            artist.set_data(self.array)
+            artist.draw(renderer)
+            return
         scale = min(max(1, renderer.points_to_pixels(1) * renderer.get_image_magnification()),
                     8192 / max(self.width, self.height),
                     math.sqrt(4_000_000 / (self.width * self.height)))

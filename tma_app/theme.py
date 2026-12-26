@@ -125,6 +125,7 @@ _AXES = '<path d="M3 3v18h18"/><path stroke="#bc7f9e" d="M5 17c4 0 4-11 8-11s3 1
 _POINT = '<circle cx="13" cy="6" r="2.5" fill="#f9dce9"/>'
 _RANGE = '<path stroke="#6f9f90" d="M7 4v15M18 4v15"/>'
 _GLYPHS = {
+    "PlotBackground": '<path stroke="#126043" d="M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18"/>',
     "QuickDimensions": '<path d="M14 2 4 14h7l-1 8 10-13h-7z" fill="#ffbd3d" stroke="#b43a26" stroke-width="1.7"/>',
     "ExportSvg": '<path d="M4 13v7h16v-7M12 15V3m-5 5 5-5 5 5"/>',
     "Share": '<circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 11 7-4M8 13l7 4"/>',

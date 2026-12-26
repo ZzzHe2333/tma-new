@@ -926,6 +926,9 @@ def load_session(path, include_plot_options=False, *, include_view=False, cancel
                 validate_snapshot(result['values']['area_profile'],result['values'])
             if "interactive" not in result:
                 if result["kind"] == "note":
+                    if 'note_block' in result:
+                        from .note_blocks import validate
+                        validate(result['note_block'])
                     styles = result.get("annotation", {}).get("label_styles", {})
                     _validate_label_style(styles.get("result", {}))
                 continue

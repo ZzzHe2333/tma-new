@@ -56,7 +56,8 @@ def save_form(cancelled, primary, options):
     from . import sharing
     if cancelled.is_set(): return None
     value = sharing.settings_change(options['mount_id'], options['folder'],
-        options['overwrite'], options['webhook'])
+        options['overwrite'], options['webhook'], token=options.get('token', ''),
+        chat=options.get('chat', ''), clear_telegram=options.get('clear_telegram', False))
     def change(data):
         sharing.apply_settings(data, value, options['clear_webhook'])
         return {'saved': True}
@@ -76,7 +77,7 @@ def add_mount(cancelled, primary, mount):
     return _update_configuration(cancelled, primary, change)
 
 
-def prepare_targets(cancelled, primary, dav, wecom):
+def prepare_targets(cancelled, primary, dav, wecom, telegram=False):
     from . import sharing, cloud_storage as cloud
     data = _read_document(cancelled, primary)
     if data is None: return None
@@ -91,5 +92,8 @@ def prepare_targets(cancelled, primary, dav, wecom):
     if wecom:
         if not config['webhook']: raise ValueError('请先在分享设置中填写企业微信 Webhook')
         targets.append({'channel': 'wecom', 'webhook': config['webhook']})
+    if telegram:
+        if not config['telegram']: raise ValueError('请先在分享设置中填写 Telegram Bot Token 和 Chat ID')
+        targets.append({'channel': 'telegram', 'telegram': config['telegram']})
     if not targets: raise ValueError('请选择至少一个分享渠道')
     return targets

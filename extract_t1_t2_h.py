@@ -9,7 +9,7 @@ from tma_app.t1_t2_h import extract_metrics, write_metric_plot
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="按用户原版 v219 算法提取 T1、T2、H（原始 µm），不启动 GUI，不改源文件。")
+    parser = argparse.ArgumentParser(description="按用户原版 v234 算法提取 T1、T2、H（原始 µm），不启动 GUI，不改源文件。")
     parser.add_argument("files", nargs="+", help="一个或多个 TA 数据文件；目录请配合 --recursive")
     parser.add_argument("--algorithm", choices=("super", "robust"), default="super")
     parser.add_argument("--sample-start", type=int, help="从第几个采样点开始，0 起算，包含")

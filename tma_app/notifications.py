@@ -1,4 +1,4 @@
-"""App notifications: Server酱 / Bark / 企业微信 / 飞书.
+"""App notifications: Server酱 / Server酱 Max / Bark / 企业微信 / 飞书 / Telegram.
 
 Transport only — no Qt objects and no plotting happen here. Network calls run
 on at most two daemon workers with a bounded queue, so a slow endpoint cannot
@@ -21,6 +21,7 @@ from datetime import datetime
 from urllib.parse import parse_qs, urlsplit, urlunsplit, urlencode
 
 from .path_settings import _settings_data, _update_data
+from . import telegram_bot
 
 # key, label, supports image, hint shown in the settings dialog
 PROVIDERS = (
@@ -28,6 +29,8 @@ PROVIDERS = (
     ('bark', 'Bark', False, 'KEY，或 https://api.day.app/<KEY>'),
     ('wecom', '企业微信', True, 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…'),
     ('feishu', '飞书', True, 'https://open.feishu.cn/open-apis/bot/v2/hook/…'),
+    ('servermax', 'Server酱 Max', False, '从 Max 的「Key 管理」复制专属推送地址。留空时按 SendKey 自动匹配，仅支持文字。'),
+    ('telegram', 'Telegram (TG)', True, '请先向机器人发送 /start，或将机器人加入目标群组。图片以 PNG 文件发送。'),
 )
 PROVIDER_KEYS = tuple(item[0] for item in PROVIDERS)
 DEFAULT_PROVIDER = 'serverchan'
@@ -205,7 +208,35 @@ def _feishu_url(value):
     return urlunsplit(('https', 'open.feishu.cn', parts.path, '', ''))
 
 
-NORMALIZERS = {'serverchan': _serverchan_url, 'bark': _bark_url,
+def _max_key(value):
+    import re
+    key = value.strip()
+    if not re.fullmatch(r'scx-[0-9]{1,30}-[A-Za-z0-9_-]+', key):
+        raise ValueError('请填写 Server酱 Max 的完整 SendKey（scx-数字-密钥）')
+    return key
+
+
+def max_target(key, address=''):
+    key = _max_key(key)
+    uid = key.split('-', 2)[1]
+    host = f'{uid}.max.ft07.com'
+    address = address.strip()
+    if address and '://' not in address:
+        address = 'https://' + address
+    base = 'https://' + host
+    if address and address.rstrip('/') not in (base, base + '/v1/send'):
+        raise ValueError('推送地址与 SendKey 不匹配，请核对 Max 专属域名和账号数字 ID')
+    return key + '|' + base + '/v1/send'
+
+
+def _normalize_max(value):
+    # Older profiles contain only the encrypted SendKey.
+    key, _, address = value.partition('|')
+    return max_target(key, address)
+
+
+NORMALIZERS = {'servermax': _normalize_max, 'telegram': telegram_bot.normalize,
+               'serverchan': _serverchan_url, 'bark': _bark_url,
                'wecom': _wecom_url, 'feishu': _feishu_url}
 
 
@@ -237,6 +268,12 @@ def runtime_settings():
 def _parse_settings(data):
     if not isinstance(data, dict):
         raise ValueError('通知配置格式无效')
+    # An optional local distribution may supply an account-protected default.
+    # Explicit user destinations always win. Never save the default to settings.
+    import sys
+    default = getattr(sys, '_tma_notification_default', None) if getattr(sys, 'frozen', False) else None
+    if default and not data.get('target') and data.get('provider', 'wecom') == 'wecom':
+        data = dict(data, provider='wecom', target=default())
     provider = data.get('provider', DEFAULT_PROVIDER)
     if provider not in PROVIDER_KEYS:
         provider = DEFAULT_PROVIDER
@@ -266,15 +303,23 @@ def save_settings(provider, target, *, enabled, attach_image, app_id='', app_sec
     secrets = {}
     if str(target).strip():
         secrets['target'] = cloud.protect_password(normalize_target(provider, str(target)))
-    if str(app_id).strip():
+    if provider == 'feishu' and str(app_id).strip():
         secrets['app_id'] = cloud.protect_password(str(app_id).strip())
-    if str(app_secret).strip():
+    if provider == 'feishu' and str(app_secret).strip():
         secrets['app_secret'] = cloud.protect_password(str(app_secret).strip())
     value = {}
     def update(data):
         previous = _parse_settings(data.get('notifications', {}))
+        if provider in ('telegram', 'servermax') and enabled and not secrets.get('target') and (
+                clear_target or previous['provider'] != provider or not previous['target']):
+            raise ValueError('启用通知前请先填写该渠道的配置')
+        if previous['provider'] != provider:
+            if enabled and not secrets.get('target'):
+                raise ValueError('切换通知渠道后请填写新渠道的地址或密钥')
+            previous = _parse_settings({'provider': provider, 'events': previous['events']})
+            data['notifications'] = {}
         value.update(enabled=enabled, provider=provider, attach_image=attach_image,
-                     target='' if clear_target else previous['target'], app_id=previous['app_id'],
+                     target='' if clear_target else data.get('notifications', {}).get('target', ''), app_id=previous['app_id'],
                      app_secret=previous['app_secret'],
                      events={key: bool((events or {}).get(key, previous['events'][key])) for key in DEFAULT_EVENTS})
         value.update(secrets)
@@ -485,7 +530,17 @@ def _send_text_feishu(url, event, text):
         raise ValueError(f'飞书发送失败（code={code}），请检查机器人设置')
 
 
-TEXT_SENDERS = {'serverchan': _send_text_serverchan, 'bark': _send_text_bark,
+def _send_text_max(destination, event, text):
+    key, address = _normalize_max(destination).split('|')
+    reply = _post_json(address,
+                       {'title': f'TMA · {event}', 'desp': text},
+                       headers={'Authorization': 'Bearer ' + key})
+    if not isinstance(reply, dict) or type(reply.get('code')) is not int or reply['code'] != 0:
+        raise ValueError('Server酱 Max 未受理通知，请检查 SendKey 和发送额度')
+
+
+TEXT_SENDERS = {'servermax': _send_text_max, 'telegram': telegram_bot.send_text,
+                'serverchan': _send_text_serverchan, 'bark': _send_text_bark,
                 'wecom': _send_text_wecom, 'feishu': _send_text_feishu}
 
 
@@ -542,12 +597,14 @@ def _send_image_feishu(url, png, app_id, app_secret):
 def send_now(provider, target, event, batch='', png=None, *, app_id='', app_secret='',
              plain_target=False, path='', separated=None):
     """Blocking send used by the settings dialog's test button."""
-    url = str(target) if plain_target else normalize_target(provider, str(target))
+    url = normalize_target(provider, str(target))
     text = format_message(event, batch, details=[('机器码', machine_code())], path=path,
                           separated=separated)
     TEXT_SENDERS[provider](url, event, text)
     if png:
-        if provider == 'wecom':
+        if provider == 'telegram':
+            telegram_bot.send_image(url, png)
+        elif provider == 'wecom':
             _send_image_wecom(url, png)
         elif provider == 'feishu':
             _send_image_feishu(url, png, app_id, app_secret)
@@ -565,7 +622,9 @@ def _deliver(config, event, batch, png, details, path, separated):
         text = format_message(event, batch, details=items, path=path, separated=separated)
         TEXT_SENDERS[config['provider']](url, event, text)
         if png:
-            if config['provider'] == 'wecom':
+            if config['provider'] == 'telegram':
+                telegram_bot.send_image(url, png)
+            elif config['provider'] == 'wecom':
                 _send_image_wecom(url, png)
             elif config['provider'] == 'feishu':
                 _send_image_feishu(url, png,

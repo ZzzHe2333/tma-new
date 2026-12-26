@@ -514,6 +514,17 @@ class ClassicMainWindow(MainWindow):
                 target.setIcon(action.icon())
             toolbar.addAction(action)
             toolbar.widgetForAction(action).setFixedSize(24, 24)
+        background = toolbar.addAction(action_icon("PlotBackground"), "背景设置")
+        background.setObjectName("PlotBackground")
+        background.setToolTip("背景设置 · 网格疏密和固定 Logo 水印")
+        background.triggered.connect(lambda: self.show_plot_background())
+        self.background_button = toolbar.widgetForAction(background)
+        self.background_button.setObjectName("PlotBackground")
+        self.background_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.background_button.setFixedSize(24, 24)
+        self.background_button.setStyleSheet(
+            "QToolButton {border:2px solid #126043;border-radius:5px;background:#f3fcf7;padding:0;}"
+            "QToolButton:hover {background:#d9f3e4;} QToolButton:pressed {background:#b5e4cb;}")
         toolbar.addSeparator()
         commands = self.command_toolbar = toolbar
         spacer = QWidget(self)
@@ -1010,9 +1021,11 @@ class ClassicMainWindow(MainWindow):
         base = self.axes[0]
         base.set_title("", loc="left")
         base.set_title("")
+        from .plot_background import settings, render
+        background = settings(self)
         for index, axis in self.axes.items():
             axis.grid(False, which="both")
-            if index == 0:
+            if index == 0 and background["grid"] == "legacy":
                 for grid_axis, enabled in (("x", options["grid_x"]), ("y", options["grid_y"])):
                     if enabled:
                         axis.grid(True, axis=grid_axis, which="both" if options["grid_minor"] else "major", color="#b0b0b0", linewidth=.5)
@@ -1093,8 +1106,9 @@ class ClassicMainWindow(MainWindow):
         for index, axis in self.axes.items():
             axis.yaxis.set_visible(options["graph_axis_visible"][index] and index in used)
             mode = options["graph_grid_types"][index]
-            if mode:
+            if mode and background["grid"] == "legacy":
                 axis.grid(True, axis="both", which="both" if mode == 2 else "major", color="#b7b7b7", lw=.4)
+        render(base, background)
         render_legend(self, base, options, PLOT_FONTS, scale)
         if options["secondary_x"] and self.domain in ("temperature", "time") and curves:
             from .secondary_axis import add_secondary_axis
@@ -1278,11 +1292,16 @@ class ClassicMainWindow(MainWindow):
         save = menu.addMenu("保存分析")
         for name in ("SaveSession1", "AnalysisOnly1", "AnalysisAndData1"):
             if name in self.classic_actions: save.addAction(self.classic_actions[name])
-        action("Print1", "打印"); menu.addSeparator(); action("Annotate1", "批注")
+        action("Print1", "打印"); menu.addSeparator()
+        point = getattr(self, "_context_point", None)
+        note = menu.addAction("批注")
+        note.setObjectName("Annotate1")
+        note.setEnabled(self.classic_actions["Annotate1"].isEnabled())
+        note.setToolTip(self.classic_actions["Annotate1"].toolTip())
+        note.triggered.connect(lambda: self.add_note(pixel=point))
         label = menu.addAction("添加文字标签…")
         label.setObjectName("AddTextLabel")
         label.setToolTip(self.classic_actions["AddTextLabel"].toolTip())
-        point = getattr(self, "_context_point", None)
         label.triggered.connect(lambda: self.add_note(blank=True, pixel=point))
         menu.addSeparator()
         for name, label in (("ManualRescale1", "手动重定刻度"), ("FullScaleAxis1", "坐标轴满刻度"), ("FullScaleAll1", "全部坐标轴满刻度")):
@@ -1395,7 +1414,8 @@ class ClassicMainWindow(MainWindow):
         style = dict(entry.get("annotation", {}).get("text_style", {}))
         style.update(entry.get("annotation", {}).get("label_styles", {}).get(label_key, {}))
         if not entry.get("normalized_document"):
-            menu.addAction("编辑文字…", lambda: self.edit_label_text(entry, annotation))
+            menu.addAction("编辑批注…" if entry.get("note_block") else "编辑文字…", lambda: self.edit_label_text(entry, annotation))
+            if entry.get("note_block",{}).get("type")=="image":return
         for key, caption in (("bold", "粗体"), ("italic", "斜体")):
             action = menu.addAction(caption); action.setCheckable(True); action.setChecked(style.get(key, False))
             action.toggled.connect(lambda checked, key=key: self.style_result(entry, key, checked, label_key))
@@ -1480,6 +1500,26 @@ class ClassicMainWindow(MainWindow):
         if entry["kind"] == "note":
             from matplotlib.colors import to_hex
             initial_color = to_hex(annotation.get_color())
+            if entry.get("note_block") or annotation._markdown:
+                from .advanced_note import prompt
+                curve = next((c for c in self.curves if c.uid == entry.get("curve_id")),self.selected())
+                if curve is None: return
+                old = entry.get("note_block") or dict(type="markdown",text=annotation.caption(),
+                                                       size=round(annotation.get_fontsize()))
+                answer = prompt(self,curve,initial_color,old)
+                if answer:
+                    source, style, block = answer
+                    if not source.strip():return
+                    if style.get('markdown') and annotation._markdown:
+                        previous = entry.get("annotation",{}).get("label_styles",{}).get("result",{})
+                        style = {**previous,**style}
+                        style.pop("content",None)
+                    entry["values"]["text"] = source
+                    entry.setdefault("annotation",{}).setdefault("label_styles",{})["result"] = style
+                    if block: entry["note_block"] = block
+                    else: entry.pop("note_block",None)
+                    self.touch(); self.refresh_results(); self.redraw()
+                return
         dialog, toggle, color_button = text_dialog(self, "编辑标签文字", "标签文字（支持多行）",
                                                    markdown=annotation._markdown, text_color=initial_color)
         dialog.setTextValue(annotation.caption())
@@ -1590,31 +1630,29 @@ class ClassicMainWindow(MainWindow):
         from .label_text import text_dialog
         from matplotlib.colors import to_hex
         initial_color = to_hex(c.color)
-        dialog, toggle, color_button = text_dialog(self, "添加文字标签" if blank else "批注",
-                                                   "文字（支持多行）", text_color=initial_color)
-        note_job = None
-        if not blank:
-            from .note_prefill import prepare
-            note_job = prepare(dialog, c)
-            pixel = getattr(self, "_context_point", None)
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        text = dialog.textValue()
+        block = None
+        if blank:
+            dialog, toggle, color_button = text_dialog(self, "添加文字标签", "文字（支持多行）", text_color=initial_color)
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            text = dialog.textValue()
+            label_style = {"markdown": True} if toggle.isChecked() else {}
+            color = color_button.property("textColor")
+            if color != initial_color:
+                label_style["color"] = color
+            dialog.deleteLater()
+            if not accepted: return
+        else:
+            from .advanced_note import prompt
+            answer = prompt(self, c, initial_color)
+            if not answer: return
+            text, label_style, block = answer
+        if not text.strip(): return
         style = {"offset": (0, 0)} if blank else {}
-        label_style = {}
-        if toggle.isChecked():
-            label_style["markdown"] = True
-        color = color_button.property("textColor")
-        if color != initial_color:
-            label_style["color"] = color
         if label_style:
             style["label_styles"] = {"result": label_style}
-        if note_job is not None:note_job.cancel()
-        dialog.deleteLater()
-        if not accepted or not text.strip(): return
         axis = self.axes[c.axis]
-        # 默认放在鼠标位置；否则放在该坐标轴视图中心（显示像素坐标）。
-        # ``axis.bbox`` 是图形分数坐标，不能直接喂给 ``transData``，否则批注会落到错误位置。
-        if pixel is None or (blank and not axis.bbox.contains(*pixel)):
+        # Only the current plot context menu supplies a click position.
+        if pixel is None or not axis.bbox.contains(*pixel):
             renderer = self.canvas.get_renderer()
             bounds = axis.get_window_extent(renderer)
             pixel = ((bounds.x0 + bounds.x1) / 2, (bounds.y0 + bounds.y1) / 2)
@@ -1624,6 +1662,10 @@ class ClassicMainWindow(MainWindow):
                              "domain": self.domain, "lo": float(x), "hi": float(x), "signal": c.result_label,
                              "operations": list(c.operations), "transform": c.result_transform(self.domain),
                              "values": {"x": float(x), "y": float(y), "text": text}, "annotation": style})
+        if block:
+            self.results[-1]["note_block"] = block
+        with QSignalBlocker(self.show_results):
+            self.show_results.setChecked(True)
         self.touch(); self.refresh_results(); self.redraw()
 
     def print_plot(self):
@@ -2644,6 +2686,13 @@ class ClassicMainWindow(MainWindow):
             edge = axis.spines["left" if index in (0, 3) else "right"].get_window_extent(renderer)
             if frame.y0 <= y <= frame.y1 and abs(x-(edge.x0+edge.x1)/2) <= 6: return index
         return None
+
+    def show_plot_background(self, parent=None):
+        from .plot_background import BackgroundDialog
+        dialog = BackgroundDialog(self, parent or self)
+        self._register_temporary_dialog("plot_background", dialog)
+        dialog.open()
+        return dialog
 
     def manual_rescale(self, selected="x"):
         if not self._plot_artists: return

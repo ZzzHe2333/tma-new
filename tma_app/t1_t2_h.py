@@ -11,6 +11,13 @@ def _dimension_index(ds):
         return next((i for i, signal in enumerate(ds.signals) if signal.unit.replace("μ", "µ") in ("µm", "um")), None)
 
 
+def detector_input(ds, x, y):
+    """Match V234's TA binary text conversion without changing acquired samples."""
+    if ds.metadata.get('_format') == ['TA UTF-16LE TMA Standard float32 x 5']:
+        return [round(v, 5) for v in x.tolist()], [round(v, 6) for v in y.tolist()]
+    return x.tolist(), y.tolist()
+
+
 def extract_metrics(source, *, algorithm="super", sample_start=None, sample_stop=None):
     """Return raw T1/T2/H1/H2/H/area, with an explicit acquisition slice.
 
@@ -43,7 +50,7 @@ def extract_metrics(source, *, algorithm="super", sample_start=None, sample_stop
     reverse = np.maximum.accumulate(x) - x
     if span > 0 and float(reverse.max()) > max(1., span * .02):
         raise ValueError("温度包含明显降温/回程；请用 --sample-start/--sample-stop 选择单一升温段")
-    t1, t2, height, area, h1, h2, meta = original._compute_t1_t2_h_integral_details(x.tolist(), y.tolist(), use_super=algorithm == "super")
+    t1, t2, height, area, h1, h2, meta = original._compute_t1_t2_h_integral_details(*detector_input(ds, x, y), use_super=algorithm == "super")
     values = [t1, t2, height, area, h1, h2]
     if not np.isfinite(values).all(): raise ValueError("T1/T2/H 结果不是有限数值")
     return {"file": str(ds.path), "sha256": ds.sha256, "sample": ds.name,

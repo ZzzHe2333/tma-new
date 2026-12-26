@@ -50,7 +50,7 @@ def package_build(dist, output):
     executable = package / f"{APP_NAME}.exe"
     if not executable.is_file() or not (package / "_internal").is_dir():
         raise ValueError("Windows application or its runtime files are missing")
-    forbidden = {"company.json", "sample-rules.json", "settings.json", "channel.bin", "user.json"}
+    forbidden = {"company.json", "sample-rules.json", "settings.json", "channel.bin", "user.json", "tma-private"}
     if any(file.name.lower() in forbidden for file in package.rglob("*")):
         raise ValueError("Private configuration detected in the distribution")
     # Reject a local EXE even if its companion directory was removed.

@@ -60,7 +60,17 @@ class NotificationSettingsDialog(QDialog):
         self.target = QLineEdit()
         self.target.setObjectName('NotificationTarget')
         self.target.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow('地址 / 密钥', self.target)
+        self.target_label = QLabel('地址 / 密钥')
+        form.addRow(self.target_label, self.target)
+        self.tg_chat = QLineEdit()
+        self.tg_chat.setObjectName('NotificationTelegramChat')
+        self.chat_label = QLabel('Chat ID')
+        form.addRow(self.chat_label, self.tg_chat)
+        self.max_address = QLineEdit()
+        self.max_address.setObjectName('NotificationMaxAddress')
+        self.max_address.setPlaceholderText('https://数字ID.max.ft07.com 或完整 /v1/send 地址')
+        self.max_address_label = QLabel('推送地址')
+        form.addRow(self.max_address_label, self.max_address)
         self.clear_target = QCheckBox('清除已保存的地址')
         form.addRow('', self.clear_target)
         self.hint = QLabel()
@@ -143,7 +153,17 @@ class NotificationSettingsDialog(QDialog):
         self.test_button.clicked.connect(self.test)
         buttons.addButton(self.test_button, QDialogButtonBox.ButtonRole.ActionRole)
 
-        self._saved_target = bool(config['target'])
+        self._saved_provider = config['provider'] if config['target'] else None
+        self._saved_max_address = ''
+        if self._saved_provider == 'servermax':
+            try:
+                saved = cloud.protect_password(config['target'], decrypt=True)
+                self._saved_max_address = notifications.normalize_target('servermax', saved).split('|')[1]
+            except (ValueError, OSError):
+                self._saved_provider = None
+                self.feedback.setText('无法读取原有 Max 配置，请重新填写 SendKey。')
+        self.max_address.setText(self._saved_max_address)
+        self._previous_provider = self.current_provider()
         self._saved_app = bool(config['app_id'] and config['app_secret'])
         self.provider.currentIndexChanged.connect(self.refresh_provider)
         self.image.toggled.connect(self.refresh_provider)
@@ -159,12 +179,28 @@ class NotificationSettingsDialog(QDialog):
 
     def refresh_provider(self, *_):
         provider = self.current_provider()
+        if provider != self._previous_provider:
+            self.target.clear()
+            self.tg_chat.clear()
+            self.max_address.setText(self._saved_max_address if provider == 'servermax' else '')
+            self.clear_target.setChecked(False)
+            self._previous_provider = provider
+        self._saved_target = provider == self._saved_provider
+        tg = provider == 'telegram'
+        self.chat_label.setVisible(tg)
+        self.tg_chat.setVisible(tg)
+        self.max_address_label.setVisible(provider == 'servermax')
+        self.max_address.setVisible(provider == 'servermax')
+        self.target_label.setText({'telegram': 'Bot Token', 'servermax': 'SendKey'}.get(provider, '地址 / 密钥'))
+        self.tg_chat.setPlaceholderText('已配置，两项留空保留' if self._saved_target else '数字 ID（群组保留负号）或 @频道用户名')
         self.hint.setText(notifications.provider_hint(provider))
         image_ok = notifications.supports_image(provider)
         self.image.setEnabled(image_ok)
         if not image_ok:
             self.image.setChecked(False)
-        self.target.setPlaceholderText('已配置，留空保留' if self._saved_target else notifications.provider_hint(provider))
+        self.target.setPlaceholderText('已配置，留空保留' if self._saved_target else
+                                       'BotFather 提供的机器人令牌' if tg else
+                                       'scx-数字ID-密钥' if provider == 'servermax' else notifications.provider_hint(provider))
         feishu_image = provider == 'feishu' and self.image.isChecked()
         for widget in (self.app_id_row, self.app_id, self.app_secret_row, self.app_secret, self.app_hint):
             widget.setVisible(provider == 'feishu')
@@ -173,11 +209,26 @@ class NotificationSettingsDialog(QDialog):
         self.app_id.setPlaceholderText('已配置，留空保留' if self._saved_app else 'cli_…')
         self.app_secret.setPlaceholderText('已配置，留空保留' if self._saved_app else '飞书应用密钥')
 
-    def typed_target(self):
+    def new_target(self):
         text = self.target.text().strip()
+        if self.current_provider() == 'servermax':
+            address = self.max_address.text().strip()
+            if not text:
+                if self.clear_target.isChecked() or address == self._saved_max_address:
+                    return ''
+                if not self._saved_target:
+                    raise ValueError('请同时填写 Server酱 Max 的 SendKey')
+                text = cloud.protect_password(notifications.settings()['target'], decrypt=True).partition('|')[0]
+            return notifications.max_target(text, address)
+        if self.current_provider() == 'telegram' and (text or self.tg_chat.text().strip()):
+            return notifications.telegram_bot.target(text, self.tg_chat.text())
+        return text
+
+    def typed_target(self):
+        text = self.new_target()
         if text:
             return text
-        if self._saved_target:
+        if self._saved_target and not self.clear_target.isChecked():
             return cloud.protect_password(notifications.settings()['target'], decrypt=True)
         raise ValueError('请填写通知地址或密钥')
 
@@ -190,15 +241,17 @@ class NotificationSettingsDialog(QDialog):
         provider = self.current_provider()
         try:
             target = self.typed_target()
+            app_id = app_secret = ''
+            if provider == 'feishu' and self.image.isChecked():
+                config = notifications.settings()
+                app_id = self.app_id.text().strip() or (cloud.protect_password(config['app_id'], decrypt=True) if config['app_id'] else '')
+                app_secret = self.app_secret.text().strip() or (cloud.protect_password(config['app_secret'], decrypt=True) if config['app_secret'] else '')
         except (ValueError, OSError) as exc:
             self.feedback.setText(str(exc))
             return
-        config = notifications.settings()
         png = None
         if self.image.isChecked() and notifications.supports_image(provider):
             png = self.capture_plot()
-        app_id = self.app_id.text().strip() or (cloud.protect_password(config['app_id'], decrypt=True) if config['app_id'] else '')
-        app_secret = self.app_secret.text().strip() or (cloud.protect_password(config['app_secret'], decrypt=True) if config['app_secret'] else '')
         self.busy = True
         self.test_button.setEnabled(False)
         self.feedback.setText('正在发送测试通知…')
@@ -251,7 +304,7 @@ class NotificationSettingsDialog(QDialog):
         provider = self.current_provider()
         try:
             notifications.save_settings(
-                provider, self.target.text(),
+                provider, self.new_target(),
                 enabled=self.enabled.isChecked(),
                 attach_image=self.image.isChecked(),
                 app_id=self.app_id.text(), app_secret=self.app_secret.text(),

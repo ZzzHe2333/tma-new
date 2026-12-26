@@ -198,7 +198,9 @@ def initial_indices(curve, domain, kind,config=None):
             if TEMP_ALIASES.get(unit,unit) not in TEMP_UNITS:raise ValueError('未识别的温度单位')
             factor,origin,_=conversion(unit,'°C','temperature')
             detection_x=x*factor+origin
-            t1, _, _ = detect_T2_T1_super_gradient(detection_x.tolist(), y.tolist(), None)
+            from .t1_t2_h import detector_input
+            xs, ys = detector_input(curve.dataset, detection_x, y)
+            t1, _, _ = detect_T2_T1_super_gradient(xs, ys, None)
             start = nearest_sample(detection_x[:peak+1], t1, start)
         except (ValueError, ArithmeticError, IndexError):
             pass  # Transparent sampled minimum fallback; both handles remain editable.

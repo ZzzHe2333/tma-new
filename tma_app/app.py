@@ -1144,6 +1144,9 @@ class MainWindow(QMainWindow):
                             and r.get("curve_id", c.uid) == c.uid
                             and r["signal"] == c.result_label and r["operations"] == c.operations
                             and (r["transform"] == transform or
+                                 (r["kind"] == "note" and
+                                  dict(r["transform"], scale=transform["scale"], offset=transform["offset"],
+                                       x_shift=transform["x_shift"]) == transform) or
                                  (overlay and r["kind"] == "dimension_change" and r["transform"] == source_transform))]
                 document = self.active_document() if hasattr(self, 'active_document') else None
                 document_key = document.key if document is not None else None
@@ -1153,9 +1156,11 @@ class MainWindow(QMainWindow):
                                 or r.get('normalized_document') == document_key]
                 matching = [r for r in matching if not r.get('normalized_document')
                             or r['normalized_document'] == document_key]
-                displayed = matching if any(r.get("normalized_document") for r in matching) else matching[-6:]
-                if overlay and len(displayed) < len(matching):
-                    displayed = [r for r in matching[:-6] if r["kind"] == "dimension_change"] + displayed
+                displayed = matching
+                if not any(r.get("normalized_document") for r in matching):
+                    recent = {id(r) for r in [r for r in matching if r["kind"] != "note"][-6:]}
+                    displayed = [r for r in matching if r["kind"] == "note" or id(r) in recent
+                                 or (overlay and r["kind"] == "dimension_change")]
                 for result in displayed:
                     if "interactive" in result:
                         editor = MeasurementArtists(axis,c,result,self.domain,display_x_offset=dx)
@@ -1178,7 +1183,16 @@ class MainWindow(QMainWindow):
                         axis.add_artist(annotation);self._result_annotations.append((result,annotation))
                         self._result_annotations.extend((result,t) for t in split_result_lines(annotation,result,[],c.color))
                     if result["kind"] == "note":
-                        annotation = annotate(axis, vals["text"], (vals["x"]+dx, vals["y"]), xytext=options.get("offset", (0, 0)), textcoords="offset points", fontsize=10, color=c.color)
+                        # Reproject from the saved curve without changing the original note.
+                        old = result["transform"]
+                        shift = (transform["x_shift"] - old["x_shift"]) * c.x_unit_factor(self.domain)
+                        note_x = vals["x"] + dx + shift
+                        note_y = vals["y"] - c.display_y_offset(old["offset"])
+                        if old["scale"]:
+                            note_y *= transform["scale"] / old["scale"]
+                        note_y += c.display_y_offset()
+                        annotation = annotate(axis, vals["text"], (note_x, note_y), xytext=options.get("offset", (0, 0)), textcoords="offset points", fontsize=10, color=c.color)
+                        annotation._block = result.get("note_block")
                         self._result_annotations.append((result, annotation))
                     if result["kind"] == "signal_max":
                         px, py = vals["max_x"], vals["max_y"]
@@ -1282,6 +1296,9 @@ class MainWindow(QMainWindow):
                 continue  # Temperature labels retain their independent offsets.
             bounds = annotation.axes.bbox
             options = result.get("annotation", {})
+            if result["kind"] == "note" and not bounds.contains(*annotation.axes.transData.transform(annotation.xy)):
+                # Recover off-screen anchors from older sessions for this rendering only.
+                annotation.xy = annotation.axes.transData.inverted().transform(bounds.get_points().mean(axis=0))
             if reference and not bounds.contains(*annotation.axes.transData.transform(annotation.xy)):
                 continue
             manual_offset = key in options.get("label_offsets", {}) if reference else "offset" in options
@@ -1306,6 +1323,8 @@ class MainWindow(QMainWindow):
                 elif not reference:
                     annotation.xyann = (12, 18)
             annotation.update_positions(renderer)
+            if result["kind"] == "note":
+                self._fit_note(annotation, renderer)
             occupied.append(Text.get_window_extent(annotation, renderer).expanded(1.04, 1.12))
         for editor in self._measurement_artists:
             offsets = editor.entry.get("annotation", {}).get("label_offsets", {})
@@ -1313,6 +1332,19 @@ class MainWindow(QMainWindow):
                 if f"info{index}" not in offsets:
                     origin = editor.annotation.xyann
                     text.xyann = (origin[0], origin[1]-18*index)
+
+    @staticmethod
+    def _fit_note(annotation, renderer):
+        """Keep the caption inside its axes, prioritizing the top left for oversized text."""
+        from matplotlib.text import Text
+        bounds = annotation.axes.bbox
+        box = Text.get_window_extent(annotation, renderer)
+        dx = max(bounds.x0 + 4 - box.x0, min(0, bounds.x1 - 4 - box.x1))
+        dy = min(bounds.y1 - 4 - box.y1, max(0, bounds.y0 + 4 - box.y0))
+        if dx or dy:
+            px = renderer.points_to_pixels(1)
+            annotation.xyann = (annotation.xyann[0] + dx / px, annotation.xyann[1] + dy / px)
+            annotation.update_positions(renderer)
 
     def result_press(self, event):
         from matplotlib.text import Text
@@ -1391,6 +1423,8 @@ class MainWindow(QMainWindow):
         result, annotation, x, y, offset = self._drag_annotation
         points = 72 / self.figure.dpi
         annotation.xyann = (offset[0] + (event.x - x)*points, offset[1] + (event.y - y)*points)
+        if result["kind"] == "note":
+            self._fit_note(annotation, self.canvas.get_renderer())
         self.canvas.draw_idle()
 
     def result_release(self, event):
@@ -1495,7 +1529,9 @@ class MainWindow(QMainWindow):
             try:
                 factor, origin, _ = conversion(curve.x_unit('temperature'), '°C', 'temperature')
                 converted = temperatures * factor + origin
-                t1, t2, _ = detect_T2_T1_super_gradient(converted.tolist(), signal.tolist(), None)
+                from .t1_t2_h import detector_input
+                xs, ys = detector_input(curve.dataset, converted, signal)
+                t1, t2, _ = detect_T2_T1_super_gradient(xs, ys, None)
                 peak = int(np.argmax(signal))
                 return locate((t1-origin)/factor, (t2-origin)/factor, (peak, peak))
             except (ValueError, ArithmeticError, IndexError):

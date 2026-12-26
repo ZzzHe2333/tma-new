@@ -1,4 +1,4 @@
-"""V14/V233 batch calculations and exports, independent of either GUI."""
+"""V14/V234 batch calculations and exports, independent of either GUI."""
 from __future__ import annotations
 
 import csv
@@ -68,7 +68,7 @@ def calculate_points(xs, ys, *, cancelled=None):
 
 
 def calculate_file(path, *, cancelled=None):
-    """Supplied reader/V233 logic; cancellation stops between I/O/numeric stages."""
+    """Supplied reader/V234 logic; cancellation stops between I/O/numeric stages."""
     def checkpoint():
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError('已取消读取')
@@ -88,7 +88,7 @@ def calculate_file(path, *, cancelled=None):
             stat = path.stat()
             checkpoint()
             key = (str(path.absolute()), stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns,
-                   original.ALGORITHM_VERSION, original.SOURCE_SHA256)
+                   original.ALGORITHM_VERSION, original.ALGORITHM_SHA256)
             with _BATCH_LOCK:
                 checkpoint()
                 if key in _CALC_CACHE:
@@ -109,7 +109,7 @@ def calculate_file(path, *, cancelled=None):
             checkpoint()
             result.update(metrics, xs=xs, ys=ys,
                           sha256=digest, algorithm=original.ALGORITHM_VERSION,
-                          algorithm_source_sha256=original.SOURCE_SHA256, reader=read_meta.get("used"),
+                          algorithm_source_sha256=original.ALGORITHM_SHA256, reader=read_meta.get("used"),
                           state="匹配 M…")
             after = path.stat()
             checkpoint()
@@ -219,7 +219,7 @@ def write_xlsx(rows, path):
     protect_output(path, rows)
     workbook = Workbook()
     workbook.properties.creator = "ZzzHe"
-    workbook.properties.title = "T1 T2 M H · V233"
+    workbook.properties.title = "T1 T2 M H · V234"
     sheet = workbook.active
     sheet.title = "批量结果"
     sheet.append(("文件名", *HEADERS))
@@ -227,7 +227,7 @@ def write_xlsx(rows, path):
         filename = Path(row.get("name") or row["file"]).stem
         sheet.append([filename, *(row.get(key) for key in KEYS)])
         sheet.cell(index, 1).data_type = "s"
-        note = f"文件：{row['name']}\n路径：{row['file']}\n算法：V233\n状态：{row['state']}"
+        note = f"文件：{row['name']}\n路径：{row['file']}\n算法：V234\n状态：{row['state']}"
         if row.get("mass_source"):
             note += f"\nM 来源：{row['mass_source']}"
         if row.get("error") or row.get("warning"):

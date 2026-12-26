@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit, urlencode
 from PIL import Image, PngImagePlugin
 
 from . import cloud_storage as cloud
+from . import telegram_bot
 from .path_settings import _settings_data, _update_data
 
 WECOM_IMAGE_LIMIT = 2 * 1024 * 1024
@@ -40,24 +41,34 @@ def _parse_settings(value):
     secret = value.get('webhook', '')
     if not isinstance(secret, str) or (secret and not secret.startswith('dpapi:')):
         raise ValueError('分享 Webhook 配置无效，请重新保存')
-    return {'mount_id': str(value.get('mount_id', '')), 'folder': folder,
+    tg = value.get('telegram', '')
+    if not isinstance(tg, str) or (tg and not tg.startswith('dpapi:')):
+        raise ValueError('Telegram 分享配置无效，请重新保存')
+    return {'mount_id': str(value.get('mount_id', '')), 'folder': folder, 'telegram': tg,
             'overwrite': value.get('overwrite', False) is True, 'webhook': secret}
 
 
-def settings_change(mount_id, folder, overwrite, webhook=''):
+def settings_change(mount_id, folder, overwrite, webhook='', *, token='', chat='', clear_telegram=False):
     value = {'mount_id': str(mount_id), 'folder': cloud.remote_path(folder), 'overwrite': bool(overwrite)}
     if webhook.strip():
         value['webhook'] = cloud.protect_password(webhook_url(webhook))
+    if token.strip() or chat.strip():
+        value['telegram'] = cloud.protect_password(telegram_bot.target(token, chat))
+    elif clear_telegram:
+        value['telegram'] = ''
     return value
 
 
 def apply_settings(data, value, clear_webhook=False):
     previous = _parse_settings(data.get('sharing', {}))
-    data['sharing'] = {**value, 'webhook': value.get('webhook', '' if clear_webhook else previous['webhook'])}
+    data['sharing'] = {'telegram': previous['telegram'], **value,
+                       'webhook': value.get('webhook', '' if clear_webhook else previous['webhook'])}
 
 
-def save_settings(mount_id, folder, overwrite, webhook='', *, clear_webhook=False):
-    value = settings_change(mount_id, folder, overwrite, webhook)
+def save_settings(mount_id, folder, overwrite, webhook='', *, clear_webhook=False,
+                  token='', chat='', clear_telegram=False):
+    value = settings_change(mount_id, folder, overwrite, webhook, token=token, chat=chat,
+                            clear_telegram=clear_telegram)
     def update(data):
         apply_settings(data, value, clear_webhook)
     _update_data(update)
@@ -146,8 +157,13 @@ def share_job(png: bytes, filename: str, targets: list, events: queue.Queue):
             if channel == 'webdav':
                 text = ShareDAV(target['mount']).upload(target['folder'], filename, png,
                                                        overwrite=target['overwrite'])
-            else:
+            elif channel == 'telegram':
+                destination = cloud.protect_password(target['telegram'], decrypt=True)
+                text = telegram_bot.send_image(destination, png, filename)
+            elif channel == 'wecom':
                 text = send_wecom(target['webhook'], png)
+            else:
+                raise ValueError('未知的分享渠道')
             events.put({'channel': channel, 'ok': True, 'message': text})
         except Exception as exc:
             # Unknown transport errors must not echo a webhook or password.

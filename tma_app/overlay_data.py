@@ -51,11 +51,8 @@ def read_row(cancelled, sample, auto_particle):
             scale, offset, _ = conversion(dataset.signals[ti].unit.strip(), '°C', 'temperature')
             xs = dataset.values[:, ti] * scale + offset
             ys = dataset.values[:, yi] * (1000 if dataset.signals[yi].unit.strip() == 'mm' else 1)
-            # The original Q400 batch reader serializes binary temperatures/heights
-            # to five/six decimals before passing them to the detector.
-            if dataset.metadata.get('_format') == ['TA UTF-16LE TMA Standard float32 x 5']:
-                xs, ys = xs.round(5), ys.round(6)
-            calculation = calculate_points(xs.tolist(), ys.tolist(), cancelled=cancelled)
+            from .t1_t2_h import detector_input
+            calculation = calculate_points(*detector_input(dataset, xs, ys), cancelled=cancelled)
         except (ValueError, KeyError, ArithmeticError) as exc:
             calculation = {'error': str(exc)}
     for key in ('T1', 'T2', 'H'):
@@ -193,3 +190,20 @@ def export_rows(cancelled, rows, filename, chart):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return str(target)
+
+
+def sample_rows(curves, selections):
+    from .mass_normalization import known_mass_mg
+    rows = []
+    seen = set()
+    for curve in curves:
+        ds = curve.dataset
+        if ds.document_key in seen:
+            continue
+        seen.add(ds.document_key)
+        rows.append(dict(key=ds.document_key, name=ds.path.stem, path=str(ds.path),
+                              file=str(ds.path), sample_name=curve.sample_name,
+                              archive_dataset=ds if ds.archive_origin else None,
+                              known_mass=curve.mass_normalization_mg or known_mass_mg(curve),
+                              particle=selections.get(ds.document_key, {}), notes=[]))
+    return rows
