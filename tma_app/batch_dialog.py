@@ -416,7 +416,10 @@ class BatchDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "导出批量结果", "TMA批量结果.xlsx", "Excel 工作簿 (*.xlsx)")
         if path:
             if not path.lower().endswith(".xlsx"):
-                path += ".xlsx"
+                from .data_file_dialog import confirm_appended_suffix
+                path = confirm_appended_suffix(self, path, '.xlsx')
+                if not path:
+                    return
             self.start_export_job(BatchJob("xlsx", [("xlsx", (rows, path))]))
 
     def export_plots(self, plot_format="png"):

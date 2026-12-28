@@ -86,18 +86,17 @@ def refresh_in_background(*, min_interval=0):
     return True
 
 
-def runtime_settings_data():
+def runtime_settings_data(*, allow_cold_read=True):
     """Reuse loaded preferences for frequent GUI decisions; refresh off-thread.
 
-    Disk readers and the first read of a cold profile keep their existing fresh
-    read behavior. Saves publish immediately. External edits are checked on use
-    at most once per interval, even when a previous refresh has failed.
+    Workers always read fresh data. GUI callers that can fall back to a default
+    may skip the initial read while preferences load. Saves publish immediately.
     """
     if threading.current_thread() is threading.main_thread():
         snapshot = cached_settings()
-        if snapshot is not None:
+        if snapshot is not None or not allow_cold_read:
             refresh_in_background(min_interval=RUNTIME_REFRESH_SECONDS)
-            return snapshot[1]
+            return snapshot[1] if snapshot is not None else {}
     return _settings_data()
 
 
@@ -284,16 +283,19 @@ def image_filename(prefix, count, extension):
 
 
 def image_output_folder():
-    return _output_folder("image_output_folder")
+    # Image choosers already have a fallback directory. Never stall them
+    # waiting for initial settings while a batch is still matching weights.
+    return _output_folder("image_output_folder", allow_cold_read=False)
 
 
 def pdf_output_folder():
     return _output_folder("pdf_output_folder")
 
 
-def _output_folder(key):
+def _output_folder(key, *, allow_cold_read=True):
     try:
-        value = runtime_settings_data().get("paths", {}).get(key, "")
+        data = runtime_settings_data(allow_cold_read=allow_cold_read)
+        value = data.get("paths", {}).get(key, "")
         return os.path.expandvars(os.path.expanduser(value.strip().strip('"')))
     except (ValueError, OSError, AttributeError):
         return ""

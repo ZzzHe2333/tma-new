@@ -1,5 +1,4 @@
 """Local plot backgrounds, with axis-aligned lines and a fixed watermark."""
-import io
 import math
 import json
 from functools import lru_cache
@@ -73,6 +72,8 @@ def settings(owner):
         clean[key] = n if type(n) is int and low <= n <= high else default
     clean['grid'] = data.get('grid') if data.get('grid') in ('blank','grid','legacy') else 'legacy'
     clean['logo'] = data.get('logo') if isinstance(data.get('logo'), str) else ''
+    if clean['logo'] and pixels(clean['logo']) is None:
+        clean['logo'] = ''
     clean['enabled'] = data.get('enabled') is True and bool(clean['logo'])
     owner._plot_background = clean
     return clean
@@ -80,12 +81,11 @@ def settings(owner):
 
 @lru_cache(maxsize=2)
 def pixels(logo):
-    from PIL import Image
+    from .note_blocks import decode_picture
     import numpy as np
-    raw = profile.logo_bytes({'logo':logo})
-    if raw:
-        with Image.open(io.BytesIO(raw)) as image:
-            return np.asarray(image.convert('RGBA'))
+    image = decode_picture(logo)
+    if image is not None:
+        return np.asarray(image)
 
 
 def render(axis, cfg):
@@ -227,6 +227,9 @@ class BackgroundDialog(QDialog):
 
     def set_logo(self, logo):
         raw = profile.logo_bytes({'logo':logo})
+        if raw and pixels(logo) is None:
+            self.error.setText('无法解码 Logo 图片，请重新选择。')
+            return
         self.logo = logo if raw else ''
         self.error.clear()
         if raw:

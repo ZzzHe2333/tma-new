@@ -227,7 +227,10 @@ class OverlayDataDialog(QDialog):
         if not path:
             return
         if not Path(path).suffix:
-            path += '.' + suffix
+            from .data_file_dialog import confirm_appended_suffix
+            path = confirm_appended_suffix(self, path, '.' + suffix)
+            if not path:
+                return
         self.exporting = True
         self.update_actions()
         self.status.setText('正在导出…')

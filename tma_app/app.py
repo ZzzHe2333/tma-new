@@ -1801,7 +1801,10 @@ class MainWindow(QMainWindow):
             return False
         try:
             if Path(path).suffix.lower() != ".zzzhetma":
-                path += ".zzzhetma"
+                from .data_file_dialog import confirm_appended_suffix
+                path = confirm_appended_suffix(self, path, '.zzzhetma')
+                if not path:
+                    return False
             self.protect_output(path)
             selected = self.selected()
             view = dict(selected=selected.uid if selected else None, show_results=self.show_results.isChecked())

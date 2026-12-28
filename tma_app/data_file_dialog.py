@@ -7,6 +7,18 @@ from .async_data_picker import DataFileDialog
 from .path_settings import configured_import_folder
 
 
+def confirm_appended_suffix(parent, filename, suffix):
+    """The save dialog only checked the literal name the user entered."""
+    from PySide6.QtWidgets import QMessageBox
+    target = Path(filename + suffix)
+    if target.exists() and QMessageBox.question(
+            parent, '确认替换文件', f'{target.name} 已存在，是否替换？',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+        return ''
+    return str(target)
+
+
 def _folder_from_snapshot(snapshot):
     return configured_import_folder(snapshot[1].get('paths')) if snapshot is not None else None
 

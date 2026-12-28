@@ -265,15 +265,22 @@ def runtime_settings():
     return config
 
 
+def default_target():
+    import sys
+    default = getattr(sys, '_tma_notification_default', None) if getattr(sys, 'frozen', False) else None
+    return default() if default else ''
+
+
 def _parse_settings(data):
     if not isinstance(data, dict):
         raise ValueError('通知配置格式无效')
     # An optional local distribution may supply an account-protected default.
     # Explicit user destinations always win. Never save the default to settings.
-    import sys
-    default = getattr(sys, '_tma_notification_default', None) if getattr(sys, 'frozen', False) else None
-    if default and not data.get('target') and data.get('provider', 'wecom') == 'wecom':
-        data = dict(data, provider='wecom', target=default())
+    if (not data.get('target') and data.get('provider', 'wecom') == 'wecom'
+            and data.get('use_default', True) is True):
+        target = default_target()
+        if target:
+            data = dict(data, provider='wecom', target=target)
     provider = data.get('provider', DEFAULT_PROVIDER)
     if provider not in PROVIDER_KEYS:
         provider = DEFAULT_PROVIDER
@@ -292,7 +299,7 @@ def _parse_settings(data):
 
 
 def save_settings(provider, target, *, enabled, attach_image, app_id='', app_secret='',
-                  events=None, clear_target=False):
+                  events=None, clear_target=False, restore_default=False):
     from . import cloud_storage as cloud
     if provider not in PROVIDER_KEYS:
         raise ValueError('请选择通知渠道')
@@ -300,29 +307,33 @@ def save_settings(provider, target, *, enabled, attach_image, app_id='', app_sec
         raise ValueError('通知开关必须是开或关')
     if attach_image and not supports_image(provider):
         raise ValueError(f'{provider_label(provider)} 仅支持文字通知')
+    if sum((bool(str(target).strip()), clear_target, restore_default)) > 1:
+        raise ValueError('请只选择填写新地址、清除地址或恢复默认地址中的一项')
+    if restore_default and (provider != 'wecom' or not default_target()):
+        raise ValueError('无法恢复该渠道的默认地址')
     secrets = {}
     if str(target).strip():
         secrets['target'] = cloud.protect_password(normalize_target(provider, str(target)))
-    if provider == 'feishu' and str(app_id).strip():
+    if not clear_target and provider == 'feishu' and str(app_id).strip():
         secrets['app_id'] = cloud.protect_password(str(app_id).strip())
-    if provider == 'feishu' and str(app_secret).strip():
+    if not clear_target and provider == 'feishu' and str(app_secret).strip():
         secrets['app_secret'] = cloud.protect_password(str(app_secret).strip())
     value = {}
     def update(data):
-        previous = _parse_settings(data.get('notifications', {}))
-        if provider in ('telegram', 'servermax') and enabled and not secrets.get('target') and (
-                clear_target or previous['provider'] != provider or not previous['target']):
-            raise ValueError('启用通知前请先填写该渠道的配置')
-        if previous['provider'] != provider:
-            if enabled and not secrets.get('target'):
-                raise ValueError('切换通知渠道后请填写新渠道的地址或密钥')
-            previous = _parse_settings({'provider': provider, 'events': previous['events']})
-            data['notifications'] = {}
-        value.update(enabled=enabled, provider=provider, attach_image=attach_image,
-                     target='' if clear_target else data.get('notifications', {}).get('target', ''), app_id=previous['app_id'],
-                     app_secret=previous['app_secret'],
+        saved = data.get('notifications', {})
+        previous = _parse_settings(saved)
+        keep = previous['provider'] == provider and not (clear_target or restore_default)
+        value.update(enabled=enabled and not clear_target, provider=provider, attach_image=attach_image,
+                     target=saved.get('target', '') if keep else '',
+                     app_id=previous['app_id'] if keep and provider == 'feishu' else '',
+                     app_secret=previous['app_secret'] if keep and provider == 'feishu' else '',
                      events={key: bool((events or {}).get(key, previous['events'][key])) for key in DEFAULT_EVENTS})
         value.update(secrets)
+        if provider == 'wecom' and not value['target']:
+            # An explicit clear must survive restarts and subsequent blank saves.
+            value['use_default'] = restore_default or (keep and saved.get('use_default', True) is True)
+        if value['enabled'] and not _parse_settings(value)['target']:
+            raise ValueError('启用通知前请先填写该渠道的配置')
         data['notifications'] = value
     _update_data(update)
     return value

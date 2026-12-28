@@ -38,7 +38,9 @@ def read_row(cancelled, sample, auto_particle):
     from .path_settings import mass_source, particle_folder
     from .report_internal_core import calc_tma_from_m_h
     values, notes = {}, []
-    dataset = sample.get('archive_dataset')
+    # The source file may have been replaced, moved or expired from the
+    # WebDAV cache since it was opened. Use the acquisition behind the plot.
+    dataset = sample.get('dataset')
     if dataset is None:
         calculation = calculate_file(sample['path'], cancelled=cancelled)
     else:
@@ -47,10 +49,13 @@ def read_row(cancelled, sample, auto_particle):
         try:
             ti, yi = dataset.temperature_index, dimension_index(dataset)
             if ti is None or yi is None:
-                raise ValueError('存档缺少温度或尺寸信号')
-            scale, offset, _ = conversion(dataset.signals[ti].unit.strip(), '°C', 'temperature')
-            xs = dataset.values[:, ti] * scale + offset
-            ys = dataset.values[:, yi] * (1000 if dataset.signals[yi].unit.strip() == 'mm' else 1)
+                raise ValueError('样品缺少温度或尺寸信号')
+            unit = dataset.signals[ti].unit.strip().replace('℃', '°C')
+            scale, offset, _ = conversion(unit, '°C', 'temperature')
+            xs = dataset.values[:, ti].astype(float, copy=False) * scale + offset
+            ys = dataset.values[:, yi].astype(float, copy=False)
+            if dataset.signals[yi].unit.strip() == 'mm':
+                ys = ys * 1000.
             from .t1_t2_h import detector_input
             calculation = calculate_points(*detector_input(dataset, xs, ys), cancelled=cancelled)
         except (ValueError, KeyError, ArithmeticError) as exc:
@@ -61,19 +66,29 @@ def read_row(cancelled, sample, auto_particle):
         notes.append(calculation['error'])
     if cancelled.is_set():
         return
-    source = mass_source()
-    match = lookup_record(Path(sample['path']).name, source=source)
-    mass = match_mass_mg(match)
-    if mass is None:
+    source, mass_file, mass = None, '', None
+    try:
+        source = mass_source()
+        match = lookup_record(Path(sample['path']).name, source=source)
+        mass_file = match.source
+        mass = match_mass_mg(match)
+        mass_warning = match.message
+    except (OSError, ValueError) as exc:
+        mass_warning = f'称量配置未能读取：{exc}'
+    # A manually corrected weighing on this overlay takes precedence over
+    # the lookup table. H here is the raw height, so use the original mass.
+    if sample.get('normalization_mass') is not None:
+        mass = sample['normalization_mass']
+    elif mass is None:
         mass = sample['known_mass']
     if mass is not None:
         values['M'] = f'{mass:.4f}'
         if values['H'] and float(values['H']) > 0:
             values['TMA'] = f"{calc_tma_from_m_h(mass, float(values['H'])):.3f}"
     else:
-        notes.append(match.message or '未匹配到称量数据')
+        notes.append(mass_warning or '未匹配到称量数据')
     particle = {}
-    number = experiment_number(sample['sample_name'], sample['name'])
+    number = experiment_number(sample['sample_name'], sample['name']) if auto_particle else ''
     if auto_particle and not number:
         from .sample_identity import local_rules
         if not local_rules():
@@ -90,7 +105,7 @@ def read_row(cancelled, sample, auto_particle):
                     particle = particle_values(data['file'], data['records'][index])
         except (OSError, ValueError) as exc:
             particle = dict(warning=str(exc))
-    return values, particle, notes, source, match.source
+    return values, particle, notes, source, mass_file
 
 
 def read_particle_summary(cancelled, path):
@@ -171,7 +186,7 @@ def preview_chart(cancelled, rows):
 
 def export_rows(cancelled, rows, filename, chart):
     from tempfile import NamedTemporaryFile
-    from .batch_analysis import protect_output
+    from .batch_analysis import protect_output, publish_export
     target = Path(filename)
     protect_output(target, rows)
     for row in rows:
@@ -185,7 +200,10 @@ def export_rows(cancelled, rows, filename, chart):
             temporary = Path(stream.name)
             (write_chart if chart else write_workbook)(rows, stream)
         if not cancelled.is_set():
-            temporary.replace(target)
+            if chart:
+                temporary.replace(target)
+            else:
+                publish_export(temporary, target, rows)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -202,8 +220,8 @@ def sample_rows(curves, selections):
             continue
         seen.add(ds.document_key)
         rows.append(dict(key=ds.document_key, name=ds.path.stem, path=str(ds.path),
-                              file=str(ds.path), sample_name=curve.sample_name,
-                              archive_dataset=ds if ds.archive_origin else None,
-                              known_mass=curve.mass_normalization_mg or known_mass_mg(curve),
-                              particle=selections.get(ds.document_key, {}), notes=[]))
+                         file=str(ds.path), sample_name=curve.sample_name,
+                         dataset=ds, mass_config=None, normalization_mass=curve.mass_normalization_mg,
+                         known_mass=curve.mass_normalization_mg or known_mass_mg(curve),
+                         particle=selections.get(ds.document_key, {}), notes=[]))
     return rows

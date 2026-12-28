@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton,
-    QVBoxLayout)
+    QScrollArea, QVBoxLayout, QWidget)
 
 from . import cloud_storage as cloud
 from . import notifications
@@ -37,8 +37,17 @@ class NotificationSettingsDialog(QDialog):
         self.setWindowTitle('通知设置 · ZzzHe TMA Analysis')
         self.setObjectName('NotificationSettingsDialog')
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
-        self.resize(660, 620)
-        layout = QVBoxLayout(self)
+        available = self.screen().availableGeometry()
+        self.resize(min(700, available.width() - 36), min(740, available.height() - 70))
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 6, 0)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         title = QLabel('有人使用软件时，向指定地址发送通知')
         title.setStyleSheet('font-size:18px; color:#765d86; font-weight:bold')
         layout.addWidget(title)
@@ -71,8 +80,14 @@ class NotificationSettingsDialog(QDialog):
         self.max_address.setPlaceholderText('https://数字ID.max.ft07.com 或完整 /v1/send 地址')
         self.max_address_label = QLabel('推送地址')
         form.addRow(self.max_address_label, self.max_address)
-        self.clear_target = QCheckBox('清除已保存的地址')
+        self.clear_target = QCheckBox('清除已保存的地址并关闭通知')
         form.addRow('', self.clear_target)
+        self.restore_default = QCheckBox('恢复默认企业微信地址')
+        self.restore_default.setObjectName('NotificationRestoreDefault')
+        form.addRow('', self.restore_default)
+        self._has_default = bool(notifications.default_target())
+        self.clear_target.toggled.connect(self.change_destination_mode)
+        self.restore_default.toggled.connect(self.change_destination_mode)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         form.addRow(self.hint)
@@ -139,14 +154,14 @@ class NotificationSettingsDialog(QDialog):
         self.feedback = QLabel()
         self.feedback.setWordWrap(True)
         self.feedback.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.feedback)
+        outer.addWidget(self.feedback)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Save).setText('保存')
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
         self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
         self.test_button = QPushButton('测试发送')
         self.test_button.setObjectName('NotificationTest')
@@ -177,6 +192,21 @@ class NotificationSettingsDialog(QDialog):
     def current_provider(self):
         return self.provider.currentData()
 
+    def change_destination_mode(self, checked):
+        if checked:
+            if self.sender() is self.clear_target:
+                self.restore_default.setChecked(False)
+                self.enabled.setChecked(False)
+            else:
+                self.clear_target.setChecked(False)
+        clearing = self.clear_target.isChecked()
+        self.enabled.setEnabled(not clearing)
+        self.test_button.setEnabled(not clearing and not self.busy)
+        for field in (self.target, self.tg_chat, self.max_address):
+            field.setEnabled(not clearing and not self.restore_default.isChecked())
+        for field in (self.app_id, self.app_secret):
+            field.setEnabled(not clearing and self.current_provider() == 'feishu' and self.image.isChecked())
+
     def refresh_provider(self, *_):
         provider = self.current_provider()
         if provider != self._previous_provider:
@@ -184,7 +214,11 @@ class NotificationSettingsDialog(QDialog):
             self.tg_chat.clear()
             self.max_address.setText(self._saved_max_address if provider == 'servermax' else '')
             self.clear_target.setChecked(False)
+            self.restore_default.setChecked(False)
+            self.app_id.clear()
+            self.app_secret.clear()
             self._previous_provider = provider
+        self.restore_default.setVisible(self._has_default and provider == 'wecom')
         self._saved_target = provider == self._saved_provider
         tg = provider == 'telegram'
         self.chat_label.setVisible(tg)
@@ -201,7 +235,7 @@ class NotificationSettingsDialog(QDialog):
         self.target.setPlaceholderText('已配置，留空保留' if self._saved_target else
                                        'BotFather 提供的机器人令牌' if tg else
                                        'scx-数字ID-密钥' if provider == 'servermax' else notifications.provider_hint(provider))
-        feishu_image = provider == 'feishu' and self.image.isChecked()
+        feishu_image = provider == 'feishu' and self.image.isChecked() and not self.clear_target.isChecked()
         for widget in (self.app_id_row, self.app_id, self.app_secret_row, self.app_secret, self.app_hint):
             widget.setVisible(provider == 'feishu')
         self.app_id.setEnabled(feishu_image)
@@ -210,6 +244,8 @@ class NotificationSettingsDialog(QDialog):
         self.app_secret.setPlaceholderText('已配置，留空保留' if self._saved_app else '飞书应用密钥')
 
     def new_target(self):
+        if self.clear_target.isChecked() or self.restore_default.isChecked():
+            return ''
         text = self.target.text().strip()
         if self.current_provider() == 'servermax':
             address = self.max_address.text().strip()
@@ -225,6 +261,8 @@ class NotificationSettingsDialog(QDialog):
         return text
 
     def typed_target(self):
+        if self.restore_default.isChecked():
+            return cloud.protect_password(notifications.default_target(), decrypt=True)
         text = self.new_target()
         if text:
             return text
@@ -289,7 +327,7 @@ class NotificationSettingsDialog(QDialog):
                 return
             self.busy = False
             self.timer.stop()
-            self.test_button.setEnabled(True)
+            self.test_button.setEnabled(not self.clear_target.isChecked())
             if kind == 'ok':
                 self.feedback.setText('测试通知已发送，请到接收端确认。')
             else:
@@ -315,7 +353,8 @@ class NotificationSettingsDialog(QDialog):
                         'batch_process': self.event_process.isChecked(),
                         'copy_excel': self.event_copy.isChecked(),
                         'batch_plot': self.event_plot.isChecked()},
-                clear_target=self.clear_target.isChecked())
+                clear_target=self.clear_target.isChecked(),
+                restore_default=self.restore_default.isChecked())
         except (ValueError, OSError) as exc:
             self.feedback.setText(str(exc))
             return

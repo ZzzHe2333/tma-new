@@ -17,6 +17,7 @@ import uuid
 import numpy as np
 
 from .reader import Dataset, Signal
+from .archive_crypto import MAX_ZIP_BYTES
 from .overlay_settings import default_auto_styles, default_auto_configure, validate_auto_styles, validate_auto_configure
 
 PALETTE = ["#2974e5", "#e17b32", "#159d87", "#995bd5", "#d6537a", "#8b9b36", "#328eaa", "#ad6d50"]
@@ -700,10 +701,20 @@ def _array_reference(path, name, payload):
     return dict(path=str(Path(path).absolute()), entry=name, digest=hashlib.sha256(payload).hexdigest())
 
 
+def _source_stamp(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _check_archive_size(archive):
+    if sum(item.file_size for item in archive.infolist()) > MAX_ZIP_BYTES:
+        raise ValueError("会话解压大小超过 512 MB 限制")
+
+
 def read_archived_array(archive, path, name, digest):
     if not isinstance(name, str) or not re.fullmatch(r'\d+-(?:data|working|smooth_source)\.npy', name):
         raise ValueError('引用的曲线数据项无效')
-    if archive.getinfo(name).file_size > 512 * 1024 * 1024:
+    if archive.getinfo(name).file_size > MAX_ZIP_BYTES:
         raise ValueError('引用的曲线数据过大')
     payload = archive.read(name)
     if hashlib.sha256(payload).hexdigest() != digest:
@@ -722,6 +733,16 @@ def save_session(path, curves, domain, results, plot_options=None, *, storage=No
     from .running_integral import validate_links
     from .cancellation import check_cancelled
     validate_links(curves,results)
+    if len({curve.uid for curve in curves}) != len(curves):
+        raise ValueError('存档包含重复的曲线标识')
+    destination = path.resolve()
+    for curve in curves:
+        source = curve.dataset.path
+        # Do not contact a possibly offline source share for normal .zzzhetma saves.
+        if (source.absolute() == path.absolute() or
+                (source.suffix.casefold() == destination.suffix.casefold()
+                 and source.resolve() == destination)):
+            raise ValueError('存档不能覆盖原始数据文件。')
     document = {"format": "tma-studio", "version": 1, "domain": domain, "results": results, "curves": [],
                 "plot_options": _plot_options_mapping(plot_options)}
     if storage is not None:
@@ -735,10 +756,26 @@ def save_session(path, curves, domain, results, plot_options=None, *, storage=No
         with zipfile.ZipFile(zip_buffer if zip_buffer is not None else temporary, "w", zipfile.ZIP_DEFLATED) as archive:
             embedded = {}
             verified_sources = {}
+            archive_stamps = {}
             for i, curve in enumerate(curves):
                 check_cancelled(cancelled)
                 curve.save_overlay_view()
                 ds = curve.dataset
+                if ds.archive_origin:
+                    original = Path(ds.archive_origin['path'])
+                    if original.resolve() == destination:
+                        raise ValueError('请选择另一个存档名，当前曲线引用了此存档。')
+                    if storage == 'reference':
+                        # A successful "save and close" must not leave a bookmark
+                        # pointing to a moved or replaced share. Protected shares
+                        # were already unlocked at load time, so no password is kept.
+                        if original not in archive_stamps:
+                            try:
+                                archive_stamps[original] = _source_stamp(original)
+                            except OSError as exc:
+                                raise ValueError(f'来源存档不可用：{original.name}。可导出包含当前曲线的分享存档。') from exc
+                        if ds.archive_origin.get('_stamp') != archive_stamps[original]:
+                            raise ValueError(f'来源存档已变化：{original.name}。可导出包含当前曲线的分享存档。')
                 entry = {"path": str(ds.path.absolute()) if storage == 'reference' else str(ds.path),
                          "instance_id": ds.instance_id, "opening_index": ds.opening_index, "metadata": ds.metadata, "warnings": ds.warnings,
                          "sha256": ds.sha256, "signals": [{"name": s.name, "unit": s.unit} for s in ds.signals]}
@@ -754,9 +791,7 @@ def save_session(path, curves, domain, results, plot_options=None, *, storage=No
                     from .cloud_storage import cached_record, cloud_uri
                     cloud = None if ds.archive_origin else cached_record(ds.path)
                     if ds.archive_origin:
-                        if Path(ds.archive_origin['path']).resolve() == path.resolve():
-                            raise ValueError('请选择另一个存档名，当前曲线引用了此存档。')
-                        entry['source_archive'] = ds.archive_origin
+                        entry['source_archive'] = {k: ds.archive_origin[k] for k in ('path', 'entry', 'digest')}
                     elif cloud:
                         entry['source'] = cloud_uri(cloud['mount_id'], cloud['remote'])
                     else:
@@ -782,7 +817,7 @@ def save_session(path, curves, domain, results, plot_options=None, *, storage=No
                             entry['data_entry'] = embedded.setdefault(signature, name)
                             if entry['data_entry'] != name:
                                 continue
-                        if storage == 'embedded' and key != 'data':
+                        if key != 'data':
                             recipe = entry[key+'_recipe']
                             if recipe and any(step['kind'] == 'archive' for step in recipe):
                                 entry[key+'_recipe'] = None
@@ -793,6 +828,7 @@ def save_session(path, curves, domain, results, plot_options=None, *, storage=No
                 entry["has_smooth_source"] = curve.smooth_source is not None
                 document["curves"].append(entry)
             archive.writestr("session.json", json.dumps(document, ensure_ascii=False, allow_nan=False))
+            _check_archive_size(archive)
         check_cancelled(cancelled)
         if zip_buffer is not None:
             from .archive_crypto import write_encrypted
@@ -813,10 +849,12 @@ def load_session(path, include_plot_options=False, *, include_view=False, cancel
         credentials[Path(path).absolute()] = password
     with ExitStack() as stack:
         archives = {}
+        archive_stamps = {}
 
         def get_archive(filename):
             filename = Path(filename).absolute()
             if filename not in archives:
+                archive_stamps[filename] = _source_stamp(filename)
                 archives[filename] = stack.enter_context(open_archive(filename, credentials))
             return archives[filename]
 
@@ -824,8 +862,7 @@ def load_session(path, include_plot_options=False, *, include_view=False, cancel
             return read_archived_array(get_archive(filename), filename, name, digest)
 
         archive = get_archive(path)
-        if sum(m.file_size for m in archive.infolist()) > 512 * 1024 * 1024:
-            raise ValueError("会话解压大小超过 512 MB 限制")
+        _check_archive_size(archive)
         def reject_nonfinite(value):
             raise ValueError(f"会话包含非有限数值：{value}")
         doc = json.loads(archive.read("session.json"), parse_constant=reject_nonfinite)
@@ -867,6 +904,8 @@ def load_session(path, include_plot_options=False, *, include_view=False, cancel
                     payload = archive.read(name)
                     sources[name] = np.load(BytesIO(payload), allow_pickle=False), _array_reference(path, name, payload)
                 values, origin = sources[name]
+            if origin is not None:
+                origin = dict(origin, _stamp=archive_stamps[Path(origin['path']).absolute()])
             signals = [Signal(**s) for s in entry["signals"]]
             if values.dtype.kind not in "fiu" or values.ndim != 2 or values.shape[1] != len(signals) or len(values) < 2 or not np.isfinite(values).all():
                 raise ValueError("会话包含无效数据矩阵")
@@ -915,6 +954,8 @@ def load_session(path, include_plot_options=False, *, include_view=False, cancel
                 setattr(curve, key, array)
             if curve.reset_time:curve.time_origin
             curves.append(curve)
+        if len({curve.uid for curve in curves}) != len(curves):
+            raise ValueError('存档包含重复的曲线标识')
         results = doc.get("results", [])
         required = {"file", "sha256", "kind", "domain", "lo", "hi", "signal", "operations", "transform", "values"}
         if not isinstance(results, list) or any(not isinstance(r, dict) or not required.issubset(r) or not isinstance(r["values"], dict) for r in results):

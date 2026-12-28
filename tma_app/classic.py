@@ -593,18 +593,20 @@ class ClassicMainWindow(MainWindow):
         if not hasattr(self, '_command_buttons'):
             return
         width = event.size().width()
-        compact = width < 1350
-        size = 112 if width >= 1460 else 96
-        if getattr(self, '_toolbar_layout', None) == (compact, size):
+        # Reserve room for the background action and a full-width nickname.
+        compact = width < 1440
+        size = 112 if width >= 1520 else 96
+        icon_width = 19 if width < 1300 else (20 if compact else 24)
+        if getattr(self, '_toolbar_layout', None) == (icon_width, size):
             return
-        self._toolbar_layout = (compact, size)
+        self._toolbar_layout = (icon_width, size)
         for button in self._command_buttons:
             button.setFixedSize(size, 24)
         toolbar = self.classic_toolbar
         if toolbar.iconSize().width() == 16:
             for action in toolbar.actions():
                 if action.data() is not None:
-                    toolbar.widgetForAction(action).setFixedSize(20 if compact else 24, 24)
+                    toolbar.widgetForAction(action).setFixedSize(icon_width, 24)
 
     def show_particle_viewer(self):
         if not self.member_active:
@@ -1247,7 +1249,7 @@ class ClassicMainWindow(MainWindow):
         MainWindow.result_release(self, event)
 
     def header_privacy_click(self, event):
-        if event.button != 1 or event.canvas is not self.canvas:
+        if event.button != 1 or getattr(event, "canvas", None) is not self.canvas:
             return False
         doc = self.active_document()
         if not isinstance(doc, PlotDocument) or event.x is None or event.y is None:
@@ -1510,10 +1512,15 @@ class ClassicMainWindow(MainWindow):
                 if answer:
                     source, style, block = answer
                     if not source.strip():return
-                    if style.get('markdown') and annotation._markdown:
-                        previous = entry.get("annotation",{}).get("label_styles",{}).get("result",{})
-                        style = {**previous,**style}
-                        style.pop("content",None)
+                    previous = entry.get("annotation",{}).get("label_styles",{}).get("result",{})
+                    if old['type'] == 'table' and block and block['type'] == 'table':
+                        # The table editor changes cell data and width only.
+                        style = dict(previous)
+                    elif old['type'] == 'markdown' and not block:
+                        style = {**previous, "markdown": False, **style}
+                        if not style['markdown']:
+                            style.pop('markdown')
+                    style.pop("content",None)
                     entry["values"]["text"] = source
                     entry.setdefault("annotation",{}).setdefault("label_styles",{})["result"] = style
                     if block: entry["note_block"] = block

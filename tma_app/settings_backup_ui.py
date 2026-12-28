@@ -11,7 +11,7 @@ def load_mounts(cancelled):
 def show(owner):
     dialog=QDialog(owner);dialog.setWindowTitle('设置备份');dialog.resize(620,260)
     layout=QVBoxLayout(dialog)
-    hint=QLabel('备份界面和显隐等偏好。公司资料、数据路径、云盘、分享和通知渠道仅在本机保留，导入时不会覆盖。导入后请重启软件。')
+    hint=QLabel('备份界面和显隐等偏好。公司资料、数据路径、云盘、分享、通知和 MCP 连接设置仅在本机保留，导入时不会覆盖。导入后请重启软件。')
     hint.setWordWrap(True);layout.addWidget(hint)
     row=QHBoxLayout();mounts=QComboBox();row.addWidget(QLabel('WebDAV 云盘'));row.addWidget(mounts,1);layout.addLayout(row)
     path=QLineEdit('/ZzzHeTMA-settings.json');layout.addWidget(path)

@@ -107,14 +107,14 @@ def calculate_file(path, *, cancelled=None):
             checkpoint()
             metrics = calculate_points(xs, ys, cancelled=cancelled)
             checkpoint()
-            result.update(metrics, xs=xs, ys=ys,
-                          sha256=digest, algorithm=original.ALGORITHM_VERSION,
-                          algorithm_source_sha256=original.ALGORITHM_SHA256, reader=read_meta.get("used"),
-                          state="匹配 M…")
             after = path.stat()
             checkpoint()
             if (after.st_mtime_ns, after.st_size, after.st_ino, after.st_ctime_ns) != key[1:5]:
                 raise ValueError('数据文件在计算期间发生变化，请重试')
+            result.update(metrics, xs=xs, ys=ys,
+                          sha256=digest, algorithm=original.ALGORITHM_VERSION,
+                          algorithm_source_sha256=original.ALGORITHM_SHA256, reader=read_meta.get("used"),
+                          state="匹配 M…")
             vector_bytes = sum(np.asarray(vector).nbytes * (4 if isinstance(vector, list) else 1) for vector in (xs, ys))
             if vector_bytes <= 32*1024*1024:
                 with _BATCH_LOCK:
@@ -179,10 +179,28 @@ def table_text(rows, include_headers=True):
     return buffer.getvalue()
 
 
+def _in_mass_folder(path, rows):
+    """A folder lookup can miss, or match a different workbook in that folder."""
+    path = Path(path)
+    if path.suffix.lower() not in ('.xlsx', '.xls', '.csv', '.cvs'):
+        return False
+    parent = path.parent.resolve()
+    sources = {row.get('mass_config') for row in rows}
+    return any(source and not str(source).startswith('cloud://') and
+               Path(source).resolve() == parent for source in sources)
+
+
 def protect_output(path, rows):
+    if _in_mass_folder(path, rows) and Path(path).exists():
+        raise ValueError("输出不能覆盖称量表目录中的已有表格，请使用新文件名。")
     target = os.path.normcase(str(Path(path).resolve()))
     for row in rows:
-        for source in (row.get("file"), row.get("mass_config"), row.get("mass_source", "").split(" [", 1)[0]):
+        # The weighing reader appends " [sheet]" to XLSX paths. Preserve
+        # square brackets in directory and file names when checking collisions.
+        origin = str(row.get("mass_source") or "")
+        if origin.endswith("]") and " [" in origin:
+            origin = origin.rsplit(" [", 1)[0]
+        for source in (row.get("file"), row.get("mass_config"), origin):
             if source and os.path.normcase(str(Path(source).resolve())) == target:
                 raise ValueError("输出不能覆盖原始数据或称量表")
 
@@ -196,11 +214,14 @@ def _publish_new(temporary, path):
 
 
 def publish_export(temporary, path, rows):
-    """Unknown weighing sources require a new destination, with no overwrite race."""
-    if any('mass_config' in row and row['mass_config'] is None for row in rows):
+    """Never overwrite a possible weighing source, including one created mid-export."""
+    in_mass_folder = _in_mass_folder(path, rows)
+    if in_mass_folder or any('mass_config' in row and row['mass_config'] is None for row in rows):
         try:
             _publish_new(temporary, path)
         except FileExistsError:
+            if in_mass_folder:
+                raise ValueError('输出不能覆盖称量表目录中的已有表格，请使用新文件名。') from None
             raise ValueError('m 路径尚未确认，请使用新文件名导出，以免覆盖原始数据。') from None
     else:
         os.replace(temporary, path)
@@ -217,6 +238,8 @@ def write_xlsx(rows, path):
     for row in rows: touch_path(row["file"])
     path = Path(path)
     protect_output(path, rows)
+    if path.suffix.lower() != '.xlsx':
+        raise ValueError('请使用 .xlsx 扩展名导出表格。')
     workbook = Workbook()
     workbook.properties.creator = "ZzzHe"
     workbook.properties.title = "T1 T2 M H · V234"

@@ -100,6 +100,7 @@ class AdvancedNote(QInputDialog):
         if old:
             if old['type']=='markdown':
                 self.md_size.setValue(old['size'])
+                self.size_box.setValue(old['size'])
                 self.markdown.setPlainText(old['text'])
                 self.tabs.setCurrentIndex(3)
             elif old['type']=='table':
@@ -488,7 +489,12 @@ def prompt(owner, curve, color, old=None):
     from .label_text import text_dialog
     from .note_prefill import prepare
     dialog,toggle,picker=text_dialog(owner,'高级批注','批注',text_color=color,dialog_type=AdvancedNote)
-    job=prepare(dialog,curve)
+    job=None
+    if old and old['type']=='markdown':
+        # Start the plain-text draft from this label, never from an unrelated mass lookup.
+        dialog.setTextValue(old['text'])
+    else:
+        job=prepare(dialog,curve)
     try:
         dialog.build(owner,curve,toggle,picker,old)
         if dialog.exec()==QInputDialog.DialogCode.Accepted:

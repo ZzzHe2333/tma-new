@@ -2,19 +2,29 @@
 import io
 
 
+def decode_picture(png):
+    """Check the pixels as well as the PNG container, before replaying a note."""
+    if not isinstance(png, str) or not png or len(png) > 8_000_000:
+        return None
+    from .company_profile import logo_bytes
+    from PIL import Image
+    try:
+        raw = logo_bytes({'logo': png})
+        if raw:
+            with Image.open(io.BytesIO(raw)) as image:
+                if max(image.size) <= 1024:
+                    return image.convert('RGBA')
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        pass
+    return None
+
+
 def validate(block):
     if not isinstance(block, dict) or type(block.get('width')) is not int or not 30 <= block['width'] <= 1600:
         raise ValueError('批注宽度无效')
     if block.get('type') == 'image':
-        from .company_profile import logo_bytes
-        from PIL import Image
-        png = block.get('png')
-        if isinstance(png, str) and len(png) <= 8_000_000:
-            raw = logo_bytes({'logo': png})
-            if raw:
-                with Image.open(io.BytesIO(raw)) as image:
-                    if max(image.size) <= 1024:
-                        return
+        if decode_picture(block.get('png')) is not None:
+            return
         raise ValueError('批注图片无效')
     cells = block.get('cells')
     if (block.get('type') != 'table' or type(block.get('header')) is not bool

@@ -6,7 +6,9 @@ from .config_transaction import settings_transaction
 
 FILES=('appearance.json','icon-appearance.json','theme.json')
 LIMIT=4*1024*1024
-LOCAL_ONLY = ('paths', 'cloud', 'notifications', 'sharing')
+# The local MCP profile includes a bearer token and an auto-start flag.
+# Do not export it or replace it with a profile from another computer.
+LOCAL_ONLY = ('paths', 'cloud', 'notifications', 'sharing', 'mcp')
 
 
 def snapshot():
