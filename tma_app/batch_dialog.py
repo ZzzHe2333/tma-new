@@ -9,7 +9,8 @@ import threading
 import queue
 import uuid
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot, QTimer, QSignalBlocker
+from PySide6.QtCore import (QObject, Qt, Signal, Slot, QTimer, QSignalBlocker,
+                           QItemSelection, QItemSelectionModel)
 from PySide6.QtWidgets import (QApplication, QAbstractItemView, QComboBox, QDialog, QFileDialog,
     QHeaderView, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout)
 
@@ -23,6 +24,7 @@ from .diagnostics import record_event
 
 class BatchJob(QObject):
     row_ready = Signal(str, object)
+    rows_ready = Signal(object)
     finished = Signal()
 
     def __init__(self, action, requests, source="", directory="", plot_format="png"):
@@ -47,13 +49,28 @@ class BatchJob(QObject):
 
     @Slot()
     def drain(self):
-        # Limit each GUI turn so a large batch cannot starve painting/input.
+        # Publish a single bounded update to the table before the finish event.
+        # Keep the individual signal for standalone users of BatchJob.
+        updates = []
+        finished = False
         for _ in range(32):
             try: kind, key, value = self.events.get_nowait()
-            except queue.Empty: return
-            if kind == 'row': self.row_ready.emit(key, value)
-            else:
-                self.timer.stop(); self.finished.emit(); return
+            except queue.Empty: break
+            if kind != 'row':
+                self.timer.stop()
+                finished = True
+                break
+            updates.append((key, value))
+            self.row_ready.emit(key, value)
+        if updates:
+            self.rows_ready.emit(updates)
+        if finished:
+            self.finished.emit()
+
+
+def _has_issue(row):
+    return bool(row.get("error") or row.get("warning") or row.get("export_error")
+                or row["state"] in ("未完成", "已取消"))
 
 
 class BatchDialog(QDialog):
@@ -62,7 +79,9 @@ class BatchDialog(QDialog):
         self.owner = owner
         if not hasattr(owner,'_batch_session_rows'):owner._batch_session_rows=[]
         self.rows = owner._batch_session_rows
+        self._rows_by_id = {row['id']: row for row in self.rows}
         self.view_rows = []
+        self._visible_indices = {}
         self.latest_batch_id = None
         self.view_mode = "latest"
         self.job = None
@@ -188,6 +207,7 @@ class BatchDialog(QDialog):
                        mass_profile=source.profile if isinstance(source, PendingMassSource) else '', error="", warning="",
                        batch_id=batch_id, batch_label=batch_label, imported_at=stamp)
             self.rows.append(row)
+            self._rows_by_id[row['id']] = row
         self.update_batch_filter()
         self.show_latest()
         self.feedback.setText(f"已加入 {len(paths)} 个文件，按导入顺序处理；可继续追加文件。")
@@ -212,7 +232,8 @@ class BatchDialog(QDialog):
         self.batch_filter.blockSignals(True)
         self.batch_filter.setCurrentIndex(max(0, self.batch_filter.findData(self.latest_batch_id)))
         self.batch_filter.blockSignals(False)
-        self.issue_button.setChecked(False)
+        with QSignalBlocker(self.issue_button):
+            self.issue_button.setChecked(False)
         self.refresh_view()
 
     def show_all(self):
@@ -220,23 +241,46 @@ class BatchDialog(QDialog):
         self.batch_filter.blockSignals(True)
         self.batch_filter.setCurrentIndex(0)
         self.batch_filter.blockSignals(False)
-        self.issue_button.setChecked(False)
+        with QSignalBlocker(self.issue_button):
+            self.issue_button.setChecked(False)
         self.refresh_view()
 
     def filter_changed(self, _index=None):
         self.view_mode = "filter" if self.batch_filter.currentData() else "all"
         self.refresh_view()
 
-    def refresh_view(self, _checked=None):
+    def refresh_view(self, _checked=None, *, preserve_selection=False):
         key = self.latest_batch_id if self.view_mode == "latest" else self.batch_filter.currentData()
-        rows = [row for row in self.rows if key is None or row["batch_id"] == key]
+        self._filter_key = key
+        self._ordered_rows = sorted((row for row in self.rows if key is None or row["batch_id"] == key),
+                                    key=backend.batch_order_key)
+        self._apply_filter(preserve_selection)
+
+    def _apply_filter(self, preserve_selection):
+        rows = self._ordered_rows
         if self.issue_button.isChecked():
-            rows = [row for row in rows if row.get("error") or row.get("warning") or row.get("export_error") or row["state"] in ("未完成", "已取消")]
-        rows.sort(key=backend.batch_order_key)
+            rows = [row for row in rows if _has_issue(row)]
+        selection = self.table.selectionModel()
+        chosen = [self.view_rows[i]['id'] for i in self._selected_indices()] if preserve_selection else []
+        current = selection.currentIndex()
+        current_id = self.view_rows[current.row()]['id'] if current.isValid() and chosen else None
         self.view_rows = rows
-        blocker = QSignalBlocker(self.table.selectionModel())
-        self.table.result_model.set_rows(rows)
-        del blocker
+        self._visible_indices = {row['id']: i for i, row in enumerate(rows)}
+        model = self.table.result_model
+        with QSignalBlocker(selection):
+            model.set_rows(rows)
+            if chosen:
+                # New warnings can insert a row ahead of the user's selection.
+                # A reset invalidates Qt indexes, so restore by import ID, never name.
+                restored = QItemSelection()
+                for key in chosen:
+                    i = self._visible_indices.get(key)
+                    if i is not None:
+                        restored.select(model.index(i, 0), model.index(i, model.columnCount()-1))
+                selection.select(restored, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+                if current_id in self._visible_indices:
+                    selection.setCurrentIndex(model.index(self._visible_indices[current_id], 0),
+                                              QItemSelectionModel.SelectionFlag.NoUpdate)
         self.latest_button.setChecked(self.view_mode == "latest")
         self.all_button.setChecked(self.view_mode == "all")
         self.count_label.setText(f"{len(rows)} / {len(self.rows)} 条")
@@ -264,7 +308,7 @@ class BatchDialog(QDialog):
         self.job = job
         self._job_total = len(job.requests)
         self._job_completed = set()
-        job.row_ready.connect(self.row_ready, Qt.ConnectionType.QueuedConnection)
+        job.rows_ready.connect(self.rows_ready, Qt.ConnectionType.QueuedConnection)
         job.finished.connect(self.job_finished, Qt.ConnectionType.QueuedConnection)
         self.update_progress()
         self.update_buttons()
@@ -275,7 +319,7 @@ class BatchDialog(QDialog):
         self.export_job=job
         self._export_total=len(job.requests)
         self._export_completed=set()
-        job.row_ready.connect(self.row_ready, Qt.ConnectionType.QueuedConnection)
+        job.rows_ready.connect(self.rows_ready, Qt.ConnectionType.QueuedConnection)
         job.finished.connect(self.job_finished, Qt.ConnectionType.QueuedConnection)
         self.update_progress();self.update_buttons()
         job.start()
@@ -291,37 +335,51 @@ class BatchDialog(QDialog):
         else:self.progress.setFormat("已计算 %v / %m")
         self.progress.setRange(0,total);self.progress.setValue(done);self.progress.show()
 
-    @Slot(str, object)
-    def row_ready(self, key, result):
+    @Slot(object)
+    def rows_ready(self, updates):
         job=self.sender()
         if self._shutdown or job not in (self.job,self.export_job) or job is None or job.cancelled.is_set():
             return
-        if job.action == "xlsx":
-            if result.get('xlsx') and key not in self._export_completed:
-                from .achievement_ui import record
-                record(self.owner, 'tables')
-            self.feedback.setText("XLSX 已保存：" + result["xlsx"] if "xlsx" in result else "导出失败：" + result.get("export_error", ""))
-            self._export_completed.add(key)
-        else:
-            index = next((i for i, row in enumerate(self.rows) if row["id"] == key), None)
-            if index is None:
-                return
-            from .achievement_ui import record
+        from .achievement_ui import record
+        dirty = set()
+        refilter = reorder = False
+        issues_only = self.issue_button.isChecked()
+        for key, result in updates:
+            record_event('batch.gui.row', row=key, action=job.action)
+            if job.action == "xlsx":
+                if result.get('xlsx') and key not in self._export_completed:
+                    record(self.owner, 'tables')
+                self.feedback.setText("XLSX 已保存：" + result["xlsx"] if "xlsx" in result else "导出失败：" + result.get("export_error", ""))
+                self._export_completed.add(key)
+                continue
+            row = self._rows_by_id.get(key)
+            if row is None:
+                continue
             if job.action == 'plot' and result.get(job.plot_format) and not result.get('export_error') and key not in self._export_completed:
                 record(self.owner, 'images')
             if job.action == 'calculate' and all(result.get(k) is not None for k in ('T1','T2','H')) and not result.get('error') and key not in self._job_completed:
                 record(self.owner, 'batch')
-            self.rows[index].update(result)
-            if self.issue_button.isChecked():
-                self.refresh_view()
-            else:
-                visible = next((i for i, row in enumerate(self.view_rows) if row["id"] == key), None)
-                if visible is not None:
-                    self.render_row(visible)
+            old_file = row['file']
+            row.update(result)
             if job.action == "plot":self._export_completed.add(key)
             elif result.get("T1") is not None or result.get("error"):self._job_completed.add(key)
-        self.update_progress();self.update_buttons()
-        record_event('batch.gui.row', row=key, action=job.action)
+            if self._filter_key is not None and row['batch_id'] != self._filter_key:
+                continue
+            if old_file != row['file']:
+                reorder = True
+            visible = self._visible_indices.get(key)
+            if issues_only and _has_issue(row) != (visible is not None):
+                refilter = True
+            elif visible is not None and result.keys() != {'mass_config'}:
+                dirty.add(visible)
+        self.update_progress()
+        if reorder:
+            self.refresh_view(preserve_selection=True)
+        elif refilter:
+            self._apply_filter(preserve_selection=True)
+        else:
+            self._render_rows(dirty)
+            self.update_buttons()
 
     @Slot()
     def job_finished(self):
@@ -367,16 +425,36 @@ class BatchDialog(QDialog):
         except Exception:
             pass
 
-    def render_row(self, index):
-        self.table.result_model.refresh_row(index)
+    def _render_rows(self, dirty):
+        """Let the view repaint a contiguous run of results only once."""
+        model = self.table.result_model
+        pending = sorted(dirty, reverse=True)
+        while pending:
+            first = last = pending.pop()
+            while pending and pending[-1] == last + 1:
+                last = pending.pop()
+            if first == last:
+                model.refresh_row(first)
+            else:
+                model.dataChanged.emit(model.index(first, 0), model.index(last, model.columnCount()-1))
+                model.headerDataChanged.emit(Qt.Orientation.Vertical, first, last)
+
+    def _iter_selected_indices(self):
+        # The table selects entire rows. Read Qt's compressed ranges rather
+        # than creating one Python QModelIndex wrapper per selected cell.
+        for span in self.table.selectionModel().selection():
+            yield from range(max(0, span.top()), min(len(self.view_rows), span.bottom()+1))
+
+    def _selected_indices(self):
+        return sorted(set(self._iter_selected_indices()))
 
     def selected_rows(self):
-        indices = sorted({item.row() for item in self.table.selectedIndexes() if 0 <= item.row() < len(self.view_rows)})
+        indices = self._selected_indices()
         return [self.view_rows[i] for i in indices] if indices else list(self.view_rows)
 
     def selection_changed(self, _selected=None, _deselected=None):
         self.update_buttons()
-        indices = sorted({item.row() for item in self.table.selectedIndexes()})
+        indices = self._selected_indices()
         if not indices:
             return
         if indices[0] >= len(self.view_rows):
@@ -387,11 +465,22 @@ class BatchDialog(QDialog):
 
     def update_buttons(self):
         if not hasattr(self,'ExportBatchPlots'):return
-        rows=self.exportable_rows()
-        ready=bool(rows) and not self._shutdown
+        # One valid row enables all exports; no need to materialize the entire
+        # selection every time a new result arrives.
+        rows = self.view_rows
+        if self.table.selectionModel().hasSelection():
+            rows = (self.view_rows[i] for i in self._iter_selected_indices())
+        ready = can_plot = False
+        if not self._shutdown:
+            for row in rows:
+                if row.get('error'):
+                    ready = True
+                elif row.get('T1') is not None:
+                    ready = True
+                    can_plot = self.export_job is None
+                    break
         self.CopyBatch.setEnabled(ready)
         self.ExportBatchXlsx.setEnabled(ready and self.export_job is None)
-        can_plot = ready and self.export_job is None and any(r.get('T1') is not None and not r.get('error') for r in rows)
         self.ExportBatchPlots.setEnabled(can_plot)
         self.ExportBatchSvg.setEnabled(can_plot)
         self.CancelBatch.setEnabled(not self._shutdown and (self.job is not None or self.export_job is not None))
@@ -410,9 +499,12 @@ class BatchDialog(QDialog):
             self._notify_paths("复制到excal", rows)
 
     def export_xlsx(self):
-        if self._shutdown or self.export_job is not None or not self.exportable_rows():
+        if self._shutdown or self.export_job is not None:
             return
-        rows=deepcopy(backend.history_snapshot(self.exportable_rows()))
+        exportable = self.exportable_rows()
+        if not exportable:
+            return
+        rows=deepcopy(backend.history_snapshot(exportable))
         path, _ = QFileDialog.getSaveFileName(self, "导出批量结果", "TMA批量结果.xlsx", "Excel 工作簿 (*.xlsx)")
         if path:
             if not path.lower().endswith(".xlsx"):
@@ -455,7 +547,7 @@ class BatchDialog(QDialog):
     def prepare_shutdown(self):
         self._shutdown=True
         self.cancel_processing()
-        self.rows.clear();self.latest_batch_id=None
+        self.rows.clear();self._rows_by_id.clear();self.latest_batch_id=None
         self.update_batch_filter();self.refresh_view()
 
     def reject(self):

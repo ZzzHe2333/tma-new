@@ -1056,9 +1056,10 @@ class MainWindow(QMainWindow):
         return 0.
 
     def build_plot_canvas(self, layout):
-        from .plot_backend import Figure, FigureCanvasQTAgg, NavigationToolbar2QT
+        from .plot_backend import Figure, PlotCanvas, NavigationToolbar2QT
         self.figure = Figure(facecolor="white")
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = PlotCanvas(self.figure)
+        self.canvas.plot_ready = True
         self.canvas.setMinimumHeight(260)
         self.canvas.mpl_connect("motion_notify_event", self.cursor_motion)
         self.canvas.mpl_connect("button_press_event", self.result_press)
@@ -1243,7 +1244,7 @@ class MainWindow(QMainWindow):
         base.set_axisbelow(True)
         base.set_title("THERMAL ANALYSIS  /  " + (f"{len(handles)} curves" if handles else "Workspace"), loc="left", fontsize=10, color="#4d607c", pad=16)
         if self._plot_artists:
-            if handles:
+            if handles and not hasattr(self, 'mdi'):
                 from .legend import cache_draw_positions
                 cache_draw_positions(base.legend(handles, labels, loc="best", fontsize=8, framealpha=.94, edgecolor="#e3e9f2"))
         else:
@@ -1269,13 +1270,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"分析区间 {lo:.4f} → {hi:.4f}")
 
     def cursor_motion(self, event):
-        if event.xdata is None:
+        if (event.xdata is None or self._drag_measurement is not None
+                or getattr(event, 'canvas', self.canvas) is not self.canvas):
             return
         c = self.selected()
         for curve, x, y in self._plot_artists:
             if curve is c:
                 i = int(np.argmin(np.abs(x-(event.xdata-self.display_x_offset(curve)))))
-                self.statusBar().showMessage(f"{c.dataset.path.name}  |  X {x[i]:.6g}  |  Y {y[i]:.6g}  |  采样点 {int(curve.active_rows[i])+1:,}")
+                row = i if curve.data_indices is None else int(curve.data_indices[i])
+                self.statusBar().showMessage(f"{c.dataset.path.name}  |  X {x[i]:.6g}  |  Y {y[i]:.6g}  |  采样点 {row+1:,}")
                 break
 
     def layout_result_annotations(self, renderer=None):
@@ -1286,8 +1289,12 @@ class MainWindow(QMainWindow):
         if renderer is None:
             self.canvas.draw()
             renderer = self.canvas.get_renderer()
-        occupied = [Text.get_window_extent(text, renderer).expanded(1.04, 1.12)
-                    for editor in self._measurement_artists for text in editor.temps if text.get_visible()]
+        occupied = []
+        for editor in self._measurement_artists:
+            for text in editor.temps:
+                if text.get_visible():
+                    text.update_positions(renderer)
+                    occupied.append(Text.get_window_extent(text, renderer).expanded(1.04, 1.12))
         for result, annotation in self._result_annotations:
             if not annotation.get_visible() or not annotation.get_text(): continue
             key = getattr(annotation, "_tma_offset_key", None)
@@ -1405,6 +1412,8 @@ class MainWindow(QMainWindow):
                 return
 
     def result_motion(self, event):
+        if getattr(event, 'canvas', self.canvas) is not self.canvas:
+            return
         if self._drag_measurement is not None:
             editor, point = self._drag_measurement
             if event.x is None or event.y is None: return
@@ -1415,23 +1424,26 @@ class MainWindow(QMainWindow):
             values = editor.entry["values"]
             actual_x,actual_y=editor.coords[point]
             self.statusBar().showMessage(f"点 {point+1}: X {actual_x:.6g}，Y {actual_y:.6g}" + (f"  |  H {values['change']:.6g}" if "change" in values else ""))
-            self.refresh_results()
+            # Pending edits are not part of the confirmed results table.
             self._update_measurement_controls()
-            self.canvas.draw_idle()
+            self.canvas.draw_drag(editor.drag_artists())
             return
         if self._drag_annotation is None or event.x is None or event.y is None: return
         result, annotation, x, y, offset = self._drag_annotation
         points = 72 / self.figure.dpi
         annotation.xyann = (offset[0] + (event.x - x)*points, offset[1] + (event.y - y)*points)
         if result["kind"] == "note":
-            self._fit_note(annotation, self.canvas.get_renderer())
-        self.canvas.draw_idle()
+            renderer = self.canvas.get_renderer()
+            annotation.update_positions(renderer)
+            self._fit_note(annotation, renderer)
+        self.canvas.draw_drag((annotation,))
 
     def result_release(self, event):
         if self._drag_measurement is not None:
             editor, _ = self._drag_measurement
             self._drag_measurement = None
-            self.refresh_results(); self._update_measurement_controls()
+            self._update_measurement_controls()
+            self.canvas.draw_idle()
             return
         if self._drag_annotation is None: return
         result, annotation, *_ = self._drag_annotation
@@ -1442,6 +1454,7 @@ class MainWindow(QMainWindow):
         else:
             options["offset"] = [float(v) for v in annotation.xyann]
         self._drag_annotation = None
+        self.canvas.draw_idle()
         if result is not self._pending_measurement: self.touch()
 
     def run_analysis(self, annotation_options=None, *, bounds=None):
@@ -1491,9 +1504,10 @@ class MainWindow(QMainWindow):
             values = "; ".join(f"{k}={v:.7g}" if isinstance(v, (float, int)) else f"{k}={v}" for k, v in entry["values"].items())
             title = {"signal_max": "信号最大", "signal_change": "信号变化", "dimension_change": "尺寸变化", "height_change": "高度差", "note": "批注","curve_value":"曲线值于X轴","curve_value_y":"曲线值于Y轴","alpha_at_x":"Alpha于X","alpha_secant":"Alpha X1至X2","alpha_fit":"拟合Alpha X1至X2","step_transition":"步阶转变","glass_transition":"玻璃化转变","peak_max":"峰最大","onset_point":"始点","peak_linear":"线性峰值积分","peak_sigmoid":"水平S形峰值积分","interval_area":"独立区间面积"}.get(entry["kind"], entry["kind"])
             cols = [entry["file"], title, f"{entry['lo']:.5g} → {entry['hi']:.5g}", values, entry["signal"] + " / " + " → ".join(entry["operations"])]
+            tooltip = json.dumps(entry, ensure_ascii=False, indent=2)
             for col, value in enumerate(cols):
                 item = QTableWidgetItem(value)
-                item.setToolTip(json.dumps(entry, ensure_ascii=False, indent=2))
+                item.setToolTip(tooltip)
                 self.result_table.setItem(row, col, item)
         self.result_table.scrollToBottom()
 

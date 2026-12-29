@@ -223,6 +223,7 @@ class MeasurementArtists:
     """A small set of mutable Matplotlib artists; drag updates avoid clearing axes."""
     def __init__(self,axis,curve,entry,domain,display_x_offset=0.):
         self.axis, self.curve, self.entry, self.domain = axis, curve, entry, domain
+        previous = set(axis.get_children()) if not entry["interactive"].get("confirmed", True) else None
         self.display_x_offset=float(display_x_offset)
         self.indices = list(entry["interactive"]["indices"])
         entry["interactive"].setdefault("confirmed", True)
@@ -276,6 +277,14 @@ class MeasurementArtists:
                                      visible=False, zorder=1, label='_signed_area_fill')
             axis.add_patch(self.area_fill)
         self.update(active=None if entry['interactive']['confirmed'] else entry['interactive'].get('active_point',0))
+        if previous is not None:
+            # Each analysis adds different markers, fit lines, fills and captions.
+            # Extra lines in a caption can appear later when a fit changes.
+            self._moving = tuple(a for a in axis.get_children()
+                                 if a not in previous and a not in self.details)
+
+    def drag_artists(self):
+        return sorted((*self._moving, *self.details), key=lambda a: a.get_zorder())
 
     @property
     def display_coords(self):
@@ -329,9 +338,10 @@ class MeasurementArtists:
                 values['fit_error']=str(exc)
         return values
 
-    def update(self, active=None):
+    def update(self, active=None, *, calculated=None):
         self.annotation.set_visible(True)
-        values = self.calculate(self.indices,self.entry['interactive'].get('positions'),self.entry['interactive'].get('manual_y'))
+        values = calculated if calculated is not None else self.calculate(
+            self.indices,self.entry['interactive'].get('positions'),self.entry['interactive'].get('manual_y'))
         self.entry["values"] = values
         self.entry["interactive"]["indices"] = list(self.indices)
         coords = point_coordinates(self.x, self.y, self.indices, self.entry["interactive"].get("positions"), self.entry["interactive"].get("manual_y"))
@@ -546,11 +556,17 @@ class MeasurementArtists:
             self.update(active=point);return
         index = nearest_sample(self.x, target_x, self.indices[point])
         candidate = list(self.indices); candidate[point] = index
-        self.calculate(candidate)  # Validate the full analysis before changing saved state.
+        state = self.entry['interactive']
+        positions = list(state['positions']) if 'positions' in state else None
+        manual_y = list(state['manual_y']) if 'manual_y' in state else None
+        if positions is not None: positions[point] = index
+        if manual_y is not None: manual_y[point] = None
+        # Validate the exact next state (including the other manual point) once.
+        calculated = self.calculate(candidate, positions, manual_y)
         self.indices = candidate
-        if "positions" in self.entry["interactive"]: self.entry["interactive"]["positions"][point] = index
-        if "manual_y" in self.entry["interactive"]: self.entry["interactive"]["manual_y"][point] = None
-        self.update(active=point)
+        if positions is not None: state['positions'] = positions
+        if manual_y is not None: state['manual_y'] = manual_y
+        self.update(active=point, calculated=calculated)
 
     def nudge(self, point, pixels):
         state = self.entry["interactive"]
@@ -564,6 +580,6 @@ class MeasurementArtists:
         positions[point] = position_at_x(self.x, target_x, positions[point],self.curve.active_rows)
         candidate = list(self.indices); candidate[point] = int(round(positions[point]))
         manual_y = list(state.get("manual_y", [None]*len(candidate))); manual_y[point] = None
-        self.calculate(candidate,positions,manual_y)
+        calculated = self.calculate(candidate,positions,manual_y)
         self.indices = candidate; state.update(positions=positions, manual_y=manual_y)
-        self.update(active=point)
+        self.update(active=point, calculated=calculated)

@@ -58,16 +58,24 @@ class FileHeaders(QIdentityProxyModel):
 def prepare_rows(entries,patterns,column,descending,token,cancelled,events):
     """Filtering/sorting plain tuples never calls Qt comparison callbacks."""
     if cancelled.is_set():return
-    matches=[re.compile(fnmatch.translate(pattern.casefold())).match for pattern in patterns]
+    # Match the entire filter at once. Repeated case-folding per pattern costs
+    # a lot in folders containing many non-TMA files.
+    matches=re.compile('|'.join(fnmatch.translate(p.casefold()) for p in patterns) or '(?!)').match
     folders,files=[],[]
     for index,row in enumerate(entries):
         if index % 256 == 0 and cancelled.is_set():return
         if row[2]:folders.append(row)
-        elif any(match(row[0].casefold()) for match in matches):files.append(row)
+        elif matches(row[0].casefold()):files.append(row)
     def key(row):
         name,path,is_dir,size,stamp=row
         text=name.casefold()
-        value=text if column==0 else size if column==1 else Path(name).suffix.casefold() if column==2 else stamp
+        if column==0:return text
+        if column==2:
+            # Directory entries are basenames, so no Path object is needed.
+            dot=text.rfind('.')
+            value=text[dot:] if 0<dot<len(text)-1 else ''
+        else:
+            value=size if column==1 else stamp
         return value,text
     folders.sort(key=key,reverse=descending)
     if cancelled.is_set():return
@@ -89,7 +97,11 @@ class LatestViewWorker:
             self.pending=request
             if self.thread is None:
                 self.thread=threading.Thread(target=self.run,name='TMA-file-sort',daemon=True)
-                self.thread.start()
+                try:self.thread.start()
+                except RuntimeError:
+                    self.thread=self.pending=None
+                    request[-1].put(('view_error',(request[-3],'列表排序未能启动，请刷新重试。')))
+                    return
             self.condition.notify()
 
     def run(self):
@@ -152,7 +164,7 @@ class DataFileDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Open).setText('打开');self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消');self.buttons.accepted.connect(self.accept);self.buttons.rejected.connect(self.reject);row.addWidget(self.buttons);layout.addLayout(row)
         for button in self.findChildren(QPushButton):button.setAutoDefault(False)
         self.filename.textEdited.connect(lambda _text:self._selected.clear())
-        self.poll=QTimer(self);self.poll.setInterval(40);self.poll.timeout.connect(self.drain)
+        self.poll=QTimer(self);self.poll.timeout.connect(self.drain)
         self.sort_timer=QTimer(self);self.sort_timer.setSingleShot(True);self.sort_timer.timeout.connect(self.sort_by_time)
         self.filter_changed();self.setDirectory(directory)
 
@@ -184,7 +196,7 @@ class DataFileDialog(QDialog):
         self.feedback.setText('正在后台读取目录… 可随时取消或切换文件夹。');self.back.setEnabled(bool(self._history))
         self.buttons.button(QDialogButtonBox.StandardButton.Open).setEnabled(False)
         self._scan_worker.submit((directory,self._cancelled,self._events))
-        self.poll.start();self.sort_by_time()
+        self.poll.start(12);self.sort_by_time()
 
     def directory(self):return QDir(self._directory)
     def selectedFiles(self):return list(self._selected)
@@ -203,7 +215,11 @@ class DataFileDialog(QDialog):
     def drain(self):
         try:kind,value=self._events.get_nowait()
         except queue.Empty:
-            if self._loading and time.monotonic()-self._started>5:self.feedback.setText('目录响应较慢，仍在后台读取。可切换路径、返回或取消；界面不会等待网络。')
+            elapsed=time.monotonic()-self._started
+            if elapsed>.35 and self.poll.interval()<40:self.poll.setInterval(40)
+            if self._loading and elapsed>5 and self.poll.interval()<200:
+                self.poll.setInterval(200)
+                self.feedback.setText('目录响应较慢，仍在后台读取。可切换路径、返回或取消；界面不会等待网络。')
             return
         if kind=='error':self._loading=False;self.poll.stop();self.feedback.setText(value);return
         if kind=='rows':self._entries=value;self.prepare_view();return
@@ -213,35 +229,56 @@ class DataFileDialog(QDialog):
             self._loading=False;self.poll.stop();self.feedback.setText(rows);return
         self._loading=False;self.poll.stop()
         selected=set(self._selected);self.model.replace(rows)
-        selection=QItemSelection()
-        for i,row in enumerate(rows):
-            if row[1] in selected:selection.select(self.headers.index(i,0),self.headers.index(i,3))
-        self.tree.selectionModel().select(selection,QItemSelectionModel.SelectionFlag.Select|QItemSelectionModel.SelectionFlag.Rows)
-        self.selection_changed()
+        if selected:
+            # Preserve contiguous ranges so Ctrl+A followed by sorting does
+            # not send thousands of single-row selections through Qt.
+            selection=QItemSelection()
+            start=None
+            for i,row in enumerate(rows):
+                if row[1] in selected:
+                    if start is None:start=i
+                elif start is not None:
+                    selection.select(self.headers.index(start,0),self.headers.index(i-1,3))
+                    start=None
+            if start is not None:
+                selection.select(self.headers.index(start,0),self.headers.index(len(rows)-1,3))
+            if selection:
+                self.tree.selectionModel().select(selection,QItemSelectionModel.SelectionFlag.Select)
+            else:
+                self.selection_changed()
         self.feedback.setText(f'{len(rows):,} 个条目 · 点击表头切换排序 · 双击文件夹进入')
         self.buttons.button(QDialogButtonBox.StandardButton.Open).setEnabled(True)
 
     def prepare_view(self):
         if self._view_worker.closed:return
-        self._view_token+=1;self.poll.start()
+        self._view_token+=1;self.poll.start(12)
         self._view_cancelled=threading.Event()
         self._view_worker.submit((self._entries,tuple(self.patterns),self._column,self._descending,self._view_token,self._view_cancelled,self._events))
 
     def selection_changed(self,*_):
-        self._selected=[i.data(PATH_ROLE) for i in self.tree.selectionModel().selectedRows(0) if not i.data(DIR_ROLE)]
-        self.filename.setText(' ; '.join(Path(p).name for p in self._selected))
+        rows=self.model.rows
+        ranges=self.tree.selectionModel().selection()
+        files=[rows[i] for span in ranges for i in range(span.top(),span.bottom()+1) if not rows[i][2]]
+        self._selected=[row[1] for row in files]
+        # A very long QLineEdit string is expensive to lay out and Qt silently
+        # truncates it. The full list always remains in selectedFiles().
+        label=' ; '.join(row[0] for row in files) if len(files)<=128 else ''
+        self.filename.setText(f'已选中 {len(files):,} 个文件' if files and (not label or len(label)>4096) else label)
     def activated(self,index):
         base=self.headers.index(index.row(),0)
         if base.data(DIR_ROLE):self.setDirectory(base.data(PATH_ROLE))
         else:self.accept()
     def accept(self):
-        rows=self.tree.selectionModel().selectedRows(0)
-        if not self._selected and len(rows)==1 and rows[0].data(DIR_ROLE):self.setDirectory(rows[0].data(PATH_ROLE));return
         if not self._selected:
-            wanted=self.filename.text().strip().strip('"')
-            for row in range(self.model.rowCount()):
-                item=self.model.index(row,0);path=item.data(PATH_ROLE)
-                if not item.data(DIR_ROLE) and wanted.casefold() in (Path(path).name.casefold(),str(path).casefold()):self._selected=[path];break
+            wanted=self.filename.text().strip().strip('"').casefold()
+            if not wanted:
+                rows=self.tree.selectionModel().selectedRows(0)
+                if len(rows)==1 and rows[0].data(DIR_ROLE):self.setDirectory(rows[0].data(PATH_ROLE));return
+            else:
+                for name,path,is_dir,_,_ in self.model.rows:
+                    if not is_dir and (wanted==name.casefold() or wanted==path.casefold()):
+                        self._selected=[path]
+                        break
         if not self._selected:self.feedback.setText('请先选择文件，或等待目录读取完成后输入文件名。');return
         if not self.multiple:self._selected=self._selected[:1]
         self.stop();super().accept()

@@ -199,6 +199,8 @@ class PlotDocument(QMdiSubWindow):
         # Matplotlib queues _draw_idle with singleShot. It can outlive the Qt
         # canvas unless its pending flag is cleared before deferred deletion.
         self.canvas._draw_pending = False
+        self.canvas.plot_ready = False
+        self.canvas.clear_drag()
         self.deleteLater()
 
 
@@ -795,6 +797,9 @@ class ClassicMainWindow(MainWindow):
         if not isinstance(doc, PlotDocument) or self._activating or self._syncing_documents:
             return
         self._activating = True
+        if self.canvas is not None and self.canvas is not doc.canvas and (
+                self._drag_legend or self._drag_annotation or self._drag_measurement):
+            self.canvas.draw_idle()
         self._last_document=doc
         self._drag_legend = None
         try:
@@ -1230,7 +1235,7 @@ class ClassicMainWindow(MainWindow):
             value = moved_anchor(self.axes[0], bounds, anchor, event.x-x, event.y-y)
             apply_anchor(legend, self.axes[0], value)
             self._drag_legend = (doc, legend, x, y, bounds, anchor, True)
-            self.canvas.draw_idle(); return
+            self.canvas.draw_drag((legend,)); return
         MainWindow.result_motion(self, event)
 
     def result_release(self, event):
@@ -1238,6 +1243,8 @@ class ClassicMainWindow(MainWindow):
         if self._drag_legend is not None:
             doc, legend, x, y, bounds, anchor, moved = self._drag_legend
             self._drag_legend = None
+            if moved:
+                doc.canvas.draw_idle()
             if moved and event.canvas is doc.canvas:
                 # The last drawn position is authoritative if release is
                 # outside the canvas or has no usable mouse coordinates.
