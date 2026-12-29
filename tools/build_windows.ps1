@@ -31,6 +31,11 @@ try {
     Copy-Item -LiteralPath (Join-Path $projectPath 'tools\diagnostic_start.cmd') -Destination (Join-Path $packagePath 'diagnostic_start.cmd')
     $docsDestination = Join-Path $packagePath 'docs'
     New-Item -ItemType Directory -Force -Path $docsDestination | Out-Null
+    $screenshots = Join-Path $docsDestination 'screenshots'
+    New-Item -ItemType Directory -Force -Path $screenshots | Out-Null
+    foreach ($image in 'overlay.png', 'measurement.png', 'welcome.png') {
+        Copy-Item -LiteralPath (Join-Path $projectPath "docs/screenshots/$image") -Destination $screenshots -ErrorAction Stop
+    }
     $appVersion = & $pythonExecutable -c 'from tma_app import __version__; print(__version__)'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to read release version' }
     $releaseNotes = Join-Path $projectPath "docs\release-$appVersion.md"
