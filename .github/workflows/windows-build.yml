@@ -3,8 +3,8 @@ name: Build Windows package
 on:
   workflow_dispatch:
     inputs:
-      publish_1212:
-        description: Publish the verified 1.2.12 package
+      publish_1213:
+        description: Publish the verified 1.2.13 package
         type: boolean
         default: false
   push:
@@ -67,7 +67,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Release v1.2.12' || inputs.publish_1212)
+    if: github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Release v1.2.13' || inputs.publish_1213)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -84,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd package
-          zip=ZzzHe-TMA-Analysis-1.2.12.zip
+          zip=ZzzHe-TMA-Analysis-1.2.13.zip
           sha256sum --check "$zip.sha256"
-          gh release create v1.2.12 "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
-            --title 'ZzzHe TMA Analysis 1.2.12' --notes-file ../docs/release-1.2.12.md
+          gh release create v1.2.13 "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
+            --title 'ZzzHe TMA Analysis 1.2.13' --notes-file ../docs/release-1.2.13.md
