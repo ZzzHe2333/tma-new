@@ -1,6 +1,6 @@
 """Editable plot captions. Keep the generated measurement text available separately."""
 from matplotlib.text import Annotation, Text
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Affine2D, Bbox
 
 
 class ResultAnnotation(Annotation):
@@ -47,6 +47,46 @@ class ResultAnnotation(Annotation):
         super().draw(renderer)
         if (self._markdown or self._block) and self.get_visible() and self._check_xy(renderer) and self.get_text():
             self._rich_caption().draw(renderer, Text.get_window_extent(self, renderer), self.figure)
+
+
+class EndpointAnnotation(ResultAnnotation):
+    """Keep a measurement endpoint caption inside the axes at each output DPI."""
+
+    def __init__(self, xy, *, default_offset, saved_offset=None, **kwargs):
+        self._default_offset = default_offset if saved_offset is None else None
+        offset = default_offset if saved_offset is None else saved_offset
+        super().__init__("", xy, xytext=offset, textcoords="offset points",
+                         parse_math=False, **kwargs)
+
+    def _check_xy(self, renderer=None):
+        # Include points exactly on a limit. Pixel rounding in contains_point()
+        # can otherwise drop them from a vector export or the lower axis edge.
+        return self.axes.viewLim.contains(*self.xy)
+
+    def update_positions(self, renderer):
+        # Matplotlib resets the transform to the requested offset on every draw.
+        # Correct only the display transform, never the measurement or archive.
+        super().update_positions(renderer)
+        self.display_offset = self.xyann
+        if not self.get_visible() or not self.get_text() or not self._check_xy(renderer):
+            return
+        bounds = self.axes.bbox
+        box = Text.get_window_extent(self, renderer)
+        unit = renderer.points_to_pixels(1)
+        pad = 5 * unit
+        left, right = bounds.x0 + pad, bounds.x1 - pad
+        bottom, top = bounds.y0 + pad, bounds.y1 - pad
+        dy = min(top - box.y1, max(0, bottom - box.y0))
+        x = box.x0
+        if self.xyann == self._default_offset and (dy or box.x1 > right):
+            # Beside a high peak, leave the cross and the height arrow clear.
+            px = self.axes.transData.transform(self.xy)[0]
+            gap = 16 * unit
+            x = px + gap if px + gap + box.width <= right else px - gap - box.width
+        dx = max(left, min(x, right - box.width)) - box.x0
+        if dx or dy:
+            self.set_transform(self.get_transform() + Affine2D().translate(dx, dy))
+            self.display_offset = (self.xyann[0] + dx / unit, self.xyann[1] + dy / unit)
 
 
 def annotate(axis, text, xy, **kwargs):

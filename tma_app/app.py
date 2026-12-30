@@ -1385,6 +1385,7 @@ class MainWindow(QMainWindow):
 
     def result_press(self, event):
         from matplotlib.text import Text
+        from .label_text import EndpointAnnotation
         if event.button != 1 or self.range_enabled.isChecked() or self.toolbar.mode:
             return
         if event.x is None or event.y is None: return
@@ -1411,7 +1412,13 @@ class MainWindow(QMainWindow):
         if not self._result_annotations: return
         renderer = self.canvas.get_renderer()
         for result, annotation in reversed(self._result_annotations):
+            if isinstance(annotation, EndpointAnnotation):
+                if not annotation._check_xy(renderer):
+                    continue
+                annotation.update_positions(renderer)
             if annotation.get_visible() and annotation.get_text() and Text.get_window_extent(annotation, renderer).contains(event.x, event.y):
+                if isinstance(annotation, EndpointAnnotation):
+                    annotation.drag_origin = annotation.display_offset
                 self._drag_annotation = (result, annotation, event.x, event.y, annotation.xyann)
                 return
 
@@ -1459,9 +1466,13 @@ class MainWindow(QMainWindow):
             self.canvas.draw_drag(editor.drag_artists())
             return
         if self._drag_annotation is None or event.x is None or event.y is None: return
-        result, annotation, x, y, offset = self._drag_annotation
+        result, annotation, x, y, initial = self._drag_annotation
+        offset = getattr(annotation, "drag_origin", initial)
         points = 72 / self.figure.dpi
-        annotation.xyann = (offset[0] + (event.x - x)*points, offset[1] + (event.y - y)*points)
+        if event.x == x and event.y == y:
+            annotation.xyann = initial
+        else:
+            annotation.xyann = (offset[0] + (event.x - x)*points, offset[1] + (event.y - y)*points)
         if result["kind"] == "note":
             renderer = self.canvas.get_renderer()
             annotation.update_positions(renderer)
@@ -1476,14 +1487,23 @@ class MainWindow(QMainWindow):
             self.canvas.draw_idle()
             return
         if self._drag_annotation is None: return
-        result, annotation, *_ = self._drag_annotation
+        result, annotation, _, _, initial = self._drag_annotation
+        self._drag_annotation = None
+        if hasattr(annotation, "drag_origin"):
+            del annotation.drag_origin
+        if annotation.xyann == initial:
+            self.canvas.draw_idle()
+            return
+        from .label_text import EndpointAnnotation
+        if isinstance(annotation, EndpointAnnotation):
+            annotation.update_positions(self.canvas.get_renderer())
+            annotation.xyann = annotation.display_offset
         options = result.setdefault("annotation", {})
         key = getattr(annotation, "_tma_offset_key", None)
         if key is not None:
             options.setdefault("label_offsets", {})[key] = [float(v) for v in annotation.xyann]
         else:
             options["offset"] = [float(v) for v in annotation.xyann]
-        self._drag_annotation = None
         self.canvas.draw_idle()
         if result is not self._pending_measurement: self.touch()
 

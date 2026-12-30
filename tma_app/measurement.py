@@ -1,7 +1,7 @@
 """Curve-attached measurements: sampled dragging and adjacent-segment manual X."""
 from __future__ import annotations
 import numpy as np
-from .label_text import ResultAnnotation, annotate
+from .label_text import EndpointAnnotation, ResultAnnotation, annotate
 from .numerics import _xy
 from .legacy_t1_t2_h import format_height_um, format_plot_temp_c
 from .point_labels import CURVE_VALUE_KINDS
@@ -254,7 +254,10 @@ class MeasurementArtists:
             offsets=((6,-30),(6,18)) if len(self.indices)==2 else tuple((6,(-1 if i%2==0 else 1)*(20+10*(i//2))) for i in range(len(self.indices)))
             for number, offset in enumerate(offsets, 1):
                 key = f"t{number}"
-                text = annotate(axis, "", (0, 0), xytext=options.get("label_offsets", {}).get(key, offset), textcoords="offset points", fontsize=10, color=curve.color, zorder=13)
+                text = EndpointAnnotation((0, 0), default_offset=offset,
+                                          saved_offset=options.get("label_offsets", {}).get(key),
+                                          fontsize=10, color=curve.color, zorder=13)
+                axis.add_artist(text)
                 text._tma_offset_key = key
                 self.temps.append(text)
         if entry["kind"] in PEAK_ONSET_KINDS:
