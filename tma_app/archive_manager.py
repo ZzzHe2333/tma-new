@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
                                QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
 
 from .archive_crypto import ArchivePasswordRequired
-from .path_settings import config_path
+from .personalization import archive_folder
 from .service_jobs import ServiceJob
 from .workspace import CURVE_FIELDS, load_session, save_session
 
@@ -91,7 +91,7 @@ class ArchiveManager(QDialog):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner = owner
-        self.folder = config_path().parent / 'archives'
+        self.folder = archive_folder()
         self.job = None
         self.setWindowTitle('存档管理器')
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)

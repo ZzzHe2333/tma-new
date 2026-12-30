@@ -468,6 +468,7 @@ class ClassicMainWindow(MainWindow):
             "metadata": self.metadata, "data": self.table, "results": self.result_table, "log": self.log,
         }
         self.mdi = PastelMdiArea()
+        self.membership_changed.connect(self.mdi.set_home_member)
         self.mdi.setOption(QMdiArea.AreaOption.DontMaximizeSubWindowOnActivation, False)
         self.mdi.subWindowActivated.connect(self._mdi_document_activated)
         self.setCentralWidget(self.mdi)
@@ -702,19 +703,23 @@ class ClassicMainWindow(MainWindow):
         submenu.addAction("全部显示", lambda: self.set_all_visible(True))
         submenu.addAction("全部隐藏", lambda: self.set_all_visible(False))
 
-    def _document(self, key):
+    def _document(self, key, *, members=None):
         doc = self.documents.get(key)
         if doc is None:
             if key not in self.plot_options and not getattr(self, "_restoring_session", False):
                 saved = self.user_defaults("overlay" if self._is_overlay(key) else "graph")
                 if saved["options"]:
                     self.plot_options[key] = validate_plot_options(fill_manual_limits(self, validate_plot_options(saved["options"])))
-            source = next((c.dataset for c in self.curves if c.dataset.document_key == key), None)
+            source = members[0].dataset if members else next(
+                (c.dataset for c in self.curves if c.dataset.document_key == key), None)
             title = self._overlay_title(key) if self._is_overlay(key) else source.display_name if source else Path(key).name
             options = self.plot_options.setdefault(key, default_plot_options())
             if options["x_domain"] is None:
-                candidates = [c for c in self.curves if self._is_overlay(key) or c.dataset.document_key == key]
-                options["x_domain"] = self.domain if self.domain != "signal" or all(c.x_signal_index is not None for c in candidates) else "temperature"
+                options["x_domain"] = self.domain
+                if self.domain == "signal":
+                    candidates = members or (c for c in self.curves if self._is_overlay(key) or c.dataset.document_key == key)
+                    if any(c.x_signal_index is None for c in candidates):
+                        options["x_domain"] = "temperature"
             doc = PlotDocument(self, key, title)
             self.documents[key] = doc
             if self._is_overlay(key):doc.curve_uids=deepcopy(options["overlay_members"])
@@ -752,7 +757,9 @@ class ClassicMainWindow(MainWindow):
                 if self._is_overlay(key) and options.get("overlay_members") is not None:
                     options["overlay_members"]=[uid for uid in options["overlay_members"] if uid in valid_uids]
                     if key in self.documents:self.documents[key].curve_uids=list(options["overlay_members"])
-            valid = {c.dataset.document_key for c in self.curves}
+            valid = {}
+            for curve in self.curves:
+                valid.setdefault(curve.dataset.document_key, []).append(curve)
             for key in list(self.documents):
                 if not self._is_overlay(key) and key not in valid:
                     doc = self.documents.pop(key)
@@ -765,10 +772,9 @@ class ClassicMainWindow(MainWindow):
                     self.mdi.removeSubWindow(doc)
                     self._release_closed_plot(doc)
                     doc.dispose()
-            for c in self.curves:
-                key = c.dataset.document_key
+            for key, members in valid.items():
                 if key not in self.documents:
-                    self._document(key).show()
+                    self._document(key, members=members).show()
         finally:
             self._syncing_documents = False
         if (self.figure is self._default_figure and not getattr(self,'_import_batch',False)
@@ -850,9 +856,10 @@ class ClassicMainWindow(MainWindow):
         active = self.active_document()
         if not isinstance(active, PlotDocument):
             return []
-        if self._is_overlay(active.key):
-            return [c for c in self._document_curves(active) if c.visible and c.overlay_enabled and len(c.active_rows)>=2]
-        return [c for c in self.curves if c.visible and c.dataset.document_key == active.key and c.normal_enabled and len(c.active_rows)>=2]
+        overlay = self._is_overlay(active.key)
+        return [c for c in self._document_curves(active)
+                if c.visible and (c.overlay_enabled if overlay else c.normal_enabled)
+                and (c.sample_count if c.data_indices is None else len(c.data_indices)) >= 2]
 
     def display_x_offset(self,curve):
         if curve is None or not hasattr(self,"mdi"):return 0.
@@ -1015,12 +1022,16 @@ class ClassicMainWindow(MainWindow):
         if restored_limits is not None:
             old_limits = {int(i): limits for i, limits in restored_limits.items()}
             del active.archive_limits
-        MainWindow.redraw(self)
+        from .axis_layout import fit_y_gaps, reusable_axis, standard_frame_key
+        from .ui_size import factor
+        used = {c.axis for c in curves}
+        enlargement = factor()
+        frame_key = standard_frame_key(self.figure, used, options, enlargement)
+        reusable = reusable_axis(active, frame_key, old_limits) if restored_limits is None else None
+        active.frame_key = None  # Never reuse a partially rebuilt graph.
+        MainWindow.redraw(self, visible=curves, reuse_axis=reusable)
         # Measured reference paper: 1920x951, frame (217,97)-(1800,856).
         # Normalize the paper geometry so window resizing and exports agree.
-        used = {c.axis for c in curves}
-        from .ui_size import factor
-        enlargement = factor()
         self.figure.subplots_adjust(left=min(.30, (.20 if 3 in used else 217/1920)*enlargement),
             right=max(.66, 1-(1-(.78 if 2 in used else (.85 if 1 in used else .9375)))*enlargement),
             top=1-min(.22,97/951*enlargement), bottom=min(.24,95/951*enlargement))
@@ -1036,14 +1047,15 @@ class ClassicMainWindow(MainWindow):
                 for grid_axis, enabled in (("x", options["grid_x"]), ("y", options["grid_y"])):
                     if enabled:
                         axis.grid(True, axis=grid_axis, which="both" if options["grid_minor"] else "major", color="#b0b0b0", linewidth=.5)
-            axis.tick_params(axis="both", which="both", colors="black", direction="out", top=False, right=False, labelsize=21.5*scale, width=.55, labelfontfamily="Times New Roman")
-            axis.tick_params(axis="x", which="major", length=8*scale, pad=7*scale)
-            axis.tick_params(axis="y", which="major", length=11.5*scale, pad=8.5*scale)
-            axis.tick_params(axis="y", which="both", left=index in (0, 3), right=index in (1, 2))
-            axis.tick_params(which="minor", length=4.5*scale)
-            axis.xaxis.set_minor_locator(AutoMinorLocator(4))
-            axis.yaxis.set_minor_locator(AutoMinorLocator(4))
-            if index in old_limits:
+            if reusable is None:
+                axis.tick_params(axis="both", which="both", colors="black", direction="out", top=False, right=False, labelsize=21.5*scale, width=.55, labelfontfamily="Times New Roman")
+                axis.tick_params(axis="x", which="major", length=8*scale, pad=7*scale)
+                axis.tick_params(axis="y", which="major", length=11.5*scale, pad=8.5*scale)
+                axis.tick_params(axis="y", which="both", left=index in (0, 3), right=index in (1, 2))
+                axis.tick_params(which="minor", length=4.5*scale)
+                axis.xaxis.set_minor_locator(AutoMinorLocator(4))
+                axis.yaxis.set_minor_locator(AutoMinorLocator(4))
+            if reusable is None and index in old_limits:
                 if index in active.plot_ranges and np.allclose(old_limits[index], active.plot_ranges[index]):
                     xticks, yticks = active.plot_ticks[index]
                 else:
@@ -1053,7 +1065,7 @@ class ClassicMainWindow(MainWindow):
                 axis.set_yticks(yticks)
                 axis.set_xlim(old_limits[index][0])
                 axis.set_ylim(old_limits[index][1])
-            else:
+            elif reusable is None:
                 matching = [(c, x, y) for c, x, y in self._plot_artists if c.axis == index]
                 if matching:
                     ylim, yticks = nice_limits(np.concatenate([y for c, x, y in matching]))
@@ -1081,8 +1093,9 @@ class ClassicMainWindow(MainWindow):
                 spine.set_color("black")
                 spine.set_linewidth(.55)
                 spine.set_antialiased(False)
-            for label in [axis.xaxis.label, axis.yaxis.label] + axis.get_xticklabels() + axis.get_yticklabels():
-                label.set_fontfamily(PLOT_FONTS)
+            if reusable is None:
+                for label in [axis.xaxis.label, axis.yaxis.label] + axis.get_xticklabels() + axis.get_yticklabels():
+                    label.set_fontfamily(PLOT_FONTS)
             for line in axis.lines:
                 line.set_antialiased(False)
                 line.set_snap(True)
@@ -1127,7 +1140,6 @@ class ClassicMainWindow(MainWindow):
         active.plot_axes = dict(self.axes)
         active.plot_ticks = {i: (axis.get_xticks().copy(), axis.get_yticks().copy()) for i, axis in self.axes.items()}
         active.plot_ranges = {i: (axis.get_xlim(), axis.get_ylim()) for i, axis in self.axes.items()}
-        from .axis_layout import fit_y_gaps
         renderer = fit_y_gaps(self,scale)
         self.layout_result_annotations(renderer=renderer)
         for index, axis in self.axes.items():
@@ -1147,6 +1159,7 @@ class ClassicMainWindow(MainWindow):
                                marker=curve.marker if flags["symbol"] else "", markevery=[1], ms=4, clip_on=False)
                 glyph.set_gid(f"tma-axis-style-{index}"); self.figure.add_artist(glyph)
         active.layout_size = self.canvas.get_width_height(physical=True)
+        active.frame_key = frame_key
         self.canvas.draw_idle()
 
     def _redraw_after_resize(self):
@@ -1716,21 +1729,26 @@ class ClassicMainWindow(MainWindow):
             self._import_batch = False
         if datasets:
             self._show_document(datasets[-1].document_key)
+            message = f"已打开 {len(datasets)} 个文件"
+            if failures:
+                message += f"，{len(failures)} 个未能打开"
+            self.statusBar().showMessage(message, 4000)
             self.notify_imported(datasets)
         else: self.redraw()
 
     def _finish_import_batch(self, datasets, failures):
-        before = {c.dataset.document_key for c in self.curves}
+        first_new = len(self.curves)
         rules=self.smoothing_rules()
         MainWindow.finish_import(self, datasets, failures)
-        for i, c in enumerate(self.curves):
-            if c.dataset.document_key not in before:
-                c.color = "#000000"
-                c.width = .45
         if datasets:
             saved = self.user_defaults("graph")
+            # One initial curve per imported dataset. Apply appearance before
+            # a signal template replaces the live curve objects with copies.
+            for c in self.curves[first_new:]:
+                c.color = "#000000"
+                c.width = .45
+                self.apply_default_appearance([c], saved)
             for dataset in datasets:
-                self.apply_default_appearance([c for c in self.curves if c.dataset is dataset], saved)
                 template = saved["options"].get("signal_defaults")
                 if template:
                     from .signals_dialog import build_proposal

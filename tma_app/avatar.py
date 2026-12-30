@@ -1,22 +1,18 @@
 """Local square avatar editor. Only the selected crop is persisted."""
-from PySide6.QtCore import Qt, QRectF, QPointF, QSaveFile, QIODevice
+from PySide6.QtCore import Qt, QRectF, QPointF, Signal
 from PySide6.QtGui import QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                                QSlider, QPushButton, QFileDialog, QMessageBox)
-from .path_settings import config_path
+from .personalization import current_path, save_picture
 from .theme import app_icon
 
 
 def avatar_path():
-    return config_path().with_name('avatar.png')
+    return current_path('avatar')
 
 
 def save_avatar(image):
-    path = avatar_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    out = QSaveFile(str(path))
-    if not out.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(out, 'PNG') or not out.commit():
-        raise OSError(out.errorString() or '头像保存失败')
+    save_picture('avatar', image)
 
 
 class CropView(QWidget):
@@ -95,15 +91,18 @@ class CropDialog(QDialog):
 
 
 class Avatar(QWidget):
+    changed = Signal()
+
     def __init__(self):
         super().__init__()
+        self.decoration = None
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
         self.preview = QLabel()
         self.preview.setFixedSize(144, 144)
         layout.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignCenter)
         upload = QPushButton('上传头像…')
-        upload.setToolTip('从本机选择图片，裁剪后仅保存在本机。')
+        upload.setToolTip('裁剪后将头像留存在本机存档目录。恢复默认头像会保留图片副本。')
         upload.clicked.connect(self.choose)
         layout.addWidget(upload)
         self.reset = QPushButton('恢复默认头像')
@@ -116,14 +115,25 @@ class Avatar(QWidget):
         self.reset.setEnabled(not pix.isNull())
         if pix.isNull():
             pix = app_icon().pixmap(144, 144)
-        self.preview.setPixmap(pix.scaled(144, 144, Qt.AspectRatioMode.KeepAspectRatio,
-                                          Qt.TransformationMode.SmoothTransformation))
+        self.source_pixmap = pix
+        self.set_decoration(self.decoration)
+        self.changed.emit()
+
+    def set_decoration(self, style):
+        self.decoration = style
+        if style is not None and style.frame != 'none':
+            from .member_frames import framed_pixmap
+            pix = framed_pixmap(self.source_pixmap, style.frame, style.color, 144, self.devicePixelRatioF())
+        else:
+            pix = self.source_pixmap.scaled(144, 144, Qt.AspectRatioMode.KeepAspectRatio,
+                                           Qt.TransformationMode.SmoothTransformation)
+        self.preview.setPixmap(pix)
 
     def restore(self):
         try:
-            avatar_path().unlink(missing_ok=True)
+            save_avatar(None)
             self.refresh()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(self, '头像', str(exc))
 
     def choose(self):
@@ -146,7 +156,7 @@ class Avatar(QWidget):
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 save_avatar(dialog.view.cropped())
                 self.refresh()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(self, '头像', str(exc))
         finally:
             dialog.deleteLater()

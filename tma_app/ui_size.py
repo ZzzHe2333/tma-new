@@ -11,6 +11,7 @@ import sys
 from .path_settings import config_path
 
 PRESETS = (('standard', '标准 · 100%', 1.), ('large', '大 · 125%', 1.25), ('extra_large', '超大 · 150%', 1.5))
+_SCALES = {key: scale for key, _, scale in PRESETS}
 
 
 def fallback_path(primary):
@@ -83,20 +84,19 @@ def save_size(key, *, path=None):
 
 def active_size():
     value = os.environ.get('ZZZHE_TMA_UI_SIZE_ACTIVE', 'standard')
-    return value if isinstance(value, str) and value in {key for key, _, _ in PRESETS} else 'standard'
+    return value if value in _SCALES else 'standard'
 
 
-def factor(): return next(scale for key, _, scale in PRESETS if key == active_size())
+def factor(): return _SCALES[active_size()]
 
 
 def active_icon_size():
     key = os.environ.get('ZZZHE_TMA_ICON_SIZE_ACTIVE', 'standard')
-    return key if key in {item[0] for item in PRESETS} else 'standard'
+    return key if key in _SCALES else 'standard'
 
 
 def icon_factor():
-    selected = next(scale for key, _, scale in PRESETS if key == active_icon_size())
-    return max(factor(), selected)
+    return max(factor(), _SCALES[active_icon_size()])
 
 
 def saved_icon_size(*, primary=None):
@@ -281,9 +281,13 @@ def install_runtime(application):
     import weakref
     class SizeFilter(QObject):
         def eventFilter(self, target, event):
-            relative = icon_factor() / factor()
-            if relative > 1 and event.type() == QEvent.Type.Show and not target.property('tma-icons-scaled'):
-                if isinstance(target, (QToolBar, QAbstractButton)):
+            # This filter sees every event in the application. Mouse moves,
+            # paints and internal layout events need no scale lookup.
+            if event.type() != QEvent.Type.Show:
+                return False
+            if isinstance(target, (QToolBar, QAbstractButton)) and not target.property('tma-icons-scaled'):
+                relative = _SCALES[active_icon_size()] / factor()
+                if relative > 1:
                     target.setProperty('tma-icons-scaled', True)
                     if (isinstance(target.parentWidget(), QToolBar) and
                             target.parentWidget().objectName() == 'MainToolBar' and
@@ -294,7 +298,7 @@ def install_runtime(application):
                         target.setFixedHeight(round(26*relative))
                     elif isinstance(target, QToolButton) and isinstance(target.parentWidget(), QToolBar):
                         target.setFixedSize(round(24*relative), round(24*relative))
-            if factor() != 1 and event.type() == QEvent.Type.Show and isinstance(target, (QDialog, QMainWindow)):
+            if isinstance(target, (QDialog, QMainWindow)) and factor() != 1:
                 reference = weakref.ref(target)
                 def settle():
                     window = reference()

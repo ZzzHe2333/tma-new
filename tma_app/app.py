@@ -93,6 +93,8 @@ class DataModel(QAbstractTableModel):
 
 
 class MainWindow(QMainWindow):
+    membership_changed = QtSignal(bool)
+
     def __init__(self):
         from .ui_help import install as install_help
         install_help(QApplication.instance())
@@ -169,6 +171,7 @@ class MainWindow(QMainWindow):
         return control
 
     def set_membership(self, active):
+        changed = self.member_active != active
         self.member_active = active
         for control in self._member_controls:
             control.setVisible(active)
@@ -177,6 +180,8 @@ class MainWindow(QMainWindow):
             apply(self)
         for document in getattr(self, "documents", {}).values():
             document.update_member_buttons(active and self._is_overlay(document.key))
+        if changed:
+            self.membership_changed.emit(active)
 
     def start_cloud_maintenance(self, *, schedule=False):
         if self._mcp_closed:
@@ -651,12 +656,19 @@ class MainWindow(QMainWindow):
 
     @preference_batch
     def finish_import(self, datasets, failures):
-        used = {c.dataset.document_key for c in self.curves}
+        used = set()
         counts = self._opening_counts = getattr(self, '_opening_counts', {})
+        # Restored sessions can contain several signals and several openings
+        # for one path. Index them once, before appending any new datasets.
+        for curve in self.curves:
+            existing = curve.dataset
+            used.add(existing.document_key)
+            key = os.path.normcase(str(existing.path))
+            counts[key] = max(counts.get(key, 0), existing.opening_index)
         unit_defaults=None;units_loaded=False
         for index, ds in enumerate(datasets):
             path_key = os.path.normcase(str(ds.path))
-            previous_count = max(counts.get(path_key, 0), max((c.dataset.opening_index for c in self.curves if os.path.normcase(str(c.dataset.path)) == path_key), default=0))
+            previous_count = counts.get(path_key, 0)
             if ds.document_key in used or (not ds.instance_id and previous_count):
                 ds = deepcopy(ds)
                 ds.instance_id = uuid.uuid4().hex
@@ -689,10 +701,13 @@ class MainWindow(QMainWindow):
                 self.log.appendPlainText(f"  提示: {warning}")
         if datasets:
             self.touch()
-            self.rebuild_files()
-            if not self.files.selectedItems():
-                self.files.setCurrentItem(self.files.topLevelItem(0))
-            self.redraw()
+            # The MDI shell finishes applying signal templates first, then
+            # rebuilds the list and activates the last document exactly once.
+            if not getattr(self, '_import_batch', False):
+                self.rebuild_files()
+                if not self.files.selectedItems():
+                    self.files.setCurrentItem(self.files.topLevelItem(0))
+                self.redraw()
             from .achievement_ui import record
             record(self, 'imports', len(datasets))
             if not getattr(self, '_import_batch', False):
@@ -1069,7 +1084,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas, 1)
 
-    def redraw(self, *_):
+    def redraw(self, *_, visible=None, reuse_axis=None):
         if getattr(self, '_import_batch', False): return
         if not hasattr(self, "figure"):
             return
@@ -1077,13 +1092,19 @@ class MainWindow(QMainWindow):
         from .measurement import MeasurementArtists
         from .label_text import annotate
         self.figure._notification_revision = getattr(self.figure, '_notification_revision', 0) + 1
-        self.touch_cloud_usage()
+        if visible is None:
+            self.touch_cloud_usage()
+            visible = self.visible_curves()
         if hasattr(self, "span"):
             self.span.disconnect_events()
-        self.figure.clear()
-        base = self.figure.add_subplot(111)
+        if reuse_axis is None:
+            self.figure.clear()
+            base = self.figure.add_subplot(111)
+        else:
+            from .axis_layout import clear_plot_content
+            clear_plot_content(reuse_axis)
+            base = reuse_axis
         self.axes = {0: base}
-        visible = self.visible_curves()
         used = {c.axis for c in visible}
         self.figure.subplots_adjust(left=.16 if 3 in used else .10, right=.77 if 2 in used else .87, top=.89, bottom=.14)
         for axis_id in sorted(used - {0}):
@@ -1236,9 +1257,10 @@ class MainWindow(QMainWindow):
                             axis.plot(fitx+dx, vals[prefix + "_slope"] * fitx + vals[prefix + "_intercept"], ":", color=c.color, lw=1, alpha=.7)
         for idx, axis in self.axes.items():
             axis.set_ylabel(axis_labels.get(idx, "信号") if idx == 0 or idx in units else "")
-            axis.tick_params(colors="#6b788c", labelsize=8)
-            for spine in axis.spines.values():
-                spine.set_color("#ccd5e3")
+            if reuse_axis is None:
+                axis.tick_params(colors="#6b788c", labelsize=8)
+                for spine in axis.spines.values():
+                    spine.set_color("#ccd5e3")
         base.set_xlabel(self._plot_artists[0][0].x_label(self.domain) if self._plot_artists else self.domain)
         base.grid(True, color="#e7edf5", lw=.7)
         base.set_axisbelow(True)
@@ -1276,7 +1298,15 @@ class MainWindow(QMainWindow):
         c = self.selected()
         for curve, x, y in self._plot_artists:
             if curve is c:
-                i = int(np.argmin(np.abs(x-(event.xdata-self.display_x_offset(curve)))))
+                target = event.xdata - self.display_x_offset(curve)
+                if len(x) < 32768:
+                    i = int(np.abs(x - target).argmin())
+                else:
+                    lookup = getattr(self, '_cursor_lookup', None)
+                    if lookup is None or lookup.source() is not x:
+                        from .cursor_lookup import CursorLookup
+                        self._cursor_lookup = lookup = CursorLookup(x)
+                    i = lookup.nearest(x, target)
                 row = i if curve.data_indices is None else int(curve.data_indices[i])
                 self.statusBar().showMessage(f"{c.dataset.path.name}  |  X {x[i]:.6g}  |  Y {y[i]:.6g}  |  采样点 {row+1:,}")
                 break

@@ -27,6 +27,26 @@ def verify(window, output, paths, *, restart=False):
             assert '#d62839' in window.user_badge.styleSheet()
             window.user_actions['membership'].trigger();dialog=window._user_dialogs['membership']
             assert dialog.state.text()=='永久激活'
+            assert dialog.background_button.isVisible()
+            dialog.background_button.click()
+            editor = dialog.findChild(QDialog, 'HomeBackgroundDialog')
+            assert editor is not None and editor.isVisible()
+            wait_until(editor.choose_button.isEnabled)
+            assert not editor.grab().isNull()
+            editor.reject()
+            report['checks'].append('member_home_background_preview_after_restart')
+            assert dialog.style_button.isVisible()
+            dialog.style_button.click()
+            styles = dialog.findChild(QDialog, 'MemberStyleDialog')
+            assert styles and styles.isVisible()
+            assert styles.heading.text() == window.mdi.home_style.heading
+            styles.frame.setCurrentIndex(styles.frame.findData('orbit'))
+            styles.symbol.setCurrentIndex(styles.symbol.findData('★'))
+            styles.set_color('#8252b7')
+            assert not styles.grab().isNull() and '★' in styles.display.text()
+            styles.reject()
+            assert '#d62839' in window.user_badge.styleSheet()
+            report['checks'].append('member_style_preview_cancel_preserves_nickname')
             QApplication.processEvents();dialog.grab().save(str(output.with_suffix('.member.png')));dialog.reject()
             report['checks'].append('membership_survives_restart_without_reentering_authorization')
         else:
@@ -88,8 +108,12 @@ def verify(window, output, paths, *, restart=False):
             window.user_actions['login'].trigger();login=window._user_dialogs['login']
             login.nickname.setText('测试会员');login.submit.click();login.reject()
             window.user_actions['membership'].trigger();member=window._user_dialogs['membership']
+            assert member.background_button.isVisible() == window.member_active
+            assert member.style_button.isVisible() == window.member_active
             member.code.setText(user_account.authorization_code());member.submit.click()
             assert member.state.text()=='永久激活' and '#d62839' in window.user_badge.styleSheet()
+            assert member.background_button.isVisible()
+            assert member.style_button.isVisible()
             QApplication.processEvents();member.grab().save(str(output.with_suffix('.member.png')));member.reject()
             assert window.user_badge.isVisible()
             window.grab().save(str(output.with_suffix('.main.png')))

@@ -2,6 +2,42 @@
 from __future__ import annotations
 
 
+def standard_frame_key(figure, used, options, enlargement):
+    """Only the regular single-axis view can reuse its tick objects."""
+    if (used != {0} or options["secondary_x"] or not options["auto_x"]
+            or not options["auto_y"][0] or options.get("x_ticks")
+            or options.get("y_ticks", [None])[0]):
+        return None
+    return (*figure.bbox.size, figure.dpi, enlargement)
+
+
+def reusable_axis(document, key, old_limits):
+    """Keep only the current axes and ticks, never a rendered curve or result."""
+    if key is None or getattr(document, 'frame_key', None) != key:
+        return None
+    base = document.plot_axes.get(0)
+    if (base is None or document.figure.axes != [base] or base.child_axes
+            or not old_limits or old_limits != document.plot_ranges
+            or base.get_autoscalex_on() or base.get_autoscaley_on()):
+        return None
+    return base
+
+
+def clear_plot_content(base):
+    """Detach dynamic artists with their public removal hooks before replotting."""
+    figure = base.figure
+    legend = base.get_legend()
+    if legend is not None:
+        legend.remove()
+    for group in (base.lines, base.patches, base.collections, base.images,
+                  base.texts, base.artists, figure.texts, figure.artists):
+        for item in tuple(group):
+            item.remove()
+    base.relim()
+    if figure.canvas.toolbar is not None:
+        figure.canvas.toolbar.update()
+
+
 def fit_y_gaps(owner,scale):
     axes=owner.axes
     # A single Y axis only needs tick and label extents. Leave the expensive

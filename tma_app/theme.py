@@ -2,7 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QSize
+from PySide6.QtCore import QRectF, Qt, QSize, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap, QBrush
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QMdiArea
@@ -125,6 +125,8 @@ _AXES = '<path d="M3 3v18h18"/><path stroke="#bc7f9e" d="M5 17c4 0 4-11 8-11s3 1
 _POINT = '<circle cx="13" cy="6" r="2.5" fill="#f9dce9"/>'
 _RANGE = '<path stroke="#6f9f90" d="M7 4v15M18 4v15"/>'
 _GLYPHS = {
+    "HomeBackground": '<rect x="2" y="3" width="20" height="18" rx="3" fill="#f0e9fe"/><circle cx="8" cy="9" r="2" fill="#ffd092"/><path d="m3 17 5-4 3 2 5-6 5 6v4H3z" fill="#cbeada"/>',
+    "MemberStyle": '<path d="M5 20 17 8l-2-2L3 18z" fill="#ebd8f7"/><path d="M7 2l1.2 3.8L12 7 8.2 8.2 7 12 5.8 8.2 2 7l3.8-1.2z" fill="#ffdf9c"/><path d="M17 13l1.1 3.4 3.4 1.1-3.4 1.1L17 22l-1.1-3.4-3.4-1.1 3.4-1.1z" fill="#f6c8db"/><path d="M19 2v4m-2-2h4"/>',
     "PlotBackground": '<path stroke="#126043" d="M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18"/>',
     "QuickDimensions": '<path d="M14 2 4 14h7l-1 8 10-13h-7z" fill="#ffbd3d" stroke="#b43a26" stroke-width="1.7"/>',
     "ExportSvg": '<path d="M4 13v7h16v-7M12 15V3m-5 5 5-5 5 5"/>',
@@ -173,8 +175,15 @@ def action_icon(name):
 
 class PastelMdiArea(QMdiArea):
     """A quiet empty state, painted without extra controls or layout changes."""
+    home_changed = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.home_image = None
+        self.home_job = None
+        self.home_error = ''
+        self.home_member = False
+        self.home_style = self.home_icon = None
         tile = QPixmap(32, 32)
         tile.fill(QColor("#faf3fc"))
         painter = QPainter(tile)
@@ -183,19 +192,122 @@ class PastelMdiArea(QMdiArea):
         painter.end()
         self.setBackground(QBrush(tile))
 
+    def set_home_member(self, active):
+        self.home_member = active
+        if self.home_job is not None:
+            self.home_job.cancel()
+            self.home_job.deleteLater()
+            self.home_job = None
+        self.home_image = None
+        self.home_error = ''
+        self.home_style = self.home_icon = None
+        self.viewport().update()
+        if active:
+            from .home_background import load_background
+            from .member_style import load_style
+            self.set_home_style(load_style())
+            self.run_home_job(load_background, None)
+
+    def set_home_style(self, style, avatar=None):
+        if self.home_member:
+            self.home_style = style
+            self.home_icon = style.home_icon(avatar)
+            self.viewport().update()
+
+    def run_home_job(self, task, *args):
+        if not self.home_member or self.home_job is not None:
+            return
+        from .service_jobs import ServiceJob
+        self.home_job = ServiceJob(task, args, self)
+        self.home_job.done.connect(self._home_finished)
+        self.home_job.start()
+
+    def _home_finished(self, result):
+        if self.sender() is not self.home_job or not self.home_member:
+            return
+        self.home_job.deleteLater()
+        self.home_job = None
+        self.home_error = result.get('error', '')
+        if not self.home_error:
+            self.home_image = result['value']
+            self.viewport().update()
+        self.home_changed.emit()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         if any(child.isVisible() for child in self.subWindowList()):
             return
         painter = QPainter(self.viewport())
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        center = self.viewport().rect().center()
-        icon = app_icon().pixmap(QSize(128, 128), self.devicePixelRatioF())
-        painter.drawPixmap(center.x() - 64, center.y() - 115, icon)
-        painter.setPen(QColor("#765d86"))
-        painter.setFont(QFont("Tahoma", 20))
-        painter.drawText(QRectF(0, center.y() + 25, self.width(), 40), Qt.AlignmentFlag.AlignCenter, "ZzzHe TMA Analysis")
-        painter.setFont(QFont("Microsoft YaHei", 10))
-        painter.setPen(QColor("#a08baa"))
-        painter.drawText(QRectF(0, center.y() + 70, self.width(), 30), Qt.AlignmentFlag.AlignCenter, "打开文件，开始分析")
-        painter.end()
+        try:
+            image = self.home_image
+            draw_home(painter, self.viewport().rect(), self.devicePixelRatioF(), image,
+                      image.text('Layout') if image is not None else 'cover',
+                      image is None or image.text('Welcome') != 'off',
+                      self.home_style, self.home_icon)
+        finally:
+            painter.end()
+
+
+def draw_home(painter, rect, ratio, image=None, mode='cover', welcome=True, style=None, icon=None):
+    """Shared by the empty workspace and its preview. Never part of a plot."""
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if image is not None:
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        frame = QRectF(rect)
+        source = QRectF(image.rect())
+        if mode == 'contain':
+            frame.setSize(source.size().scaled(frame.size(), Qt.AspectRatioMode.KeepAspectRatio))
+            frame.moveCenter(QRectF(rect).center())
+        else:
+            source.setSize(frame.size().scaled(source.size(), Qt.AspectRatioMode.KeepAspectRatio))
+            source.moveCenter(QRectF(image.rect()).center())
+        painter.drawImage(frame, image, source)
+        if not welcome:
+            return
+    from .member_style import DEFAULT_HEADING, DEFAULT_TAGLINE
+    heading = (style and style.heading) or DEFAULT_HEADING
+    tagline = (style and style.tagline) or DEFAULT_TAGLINE
+    position = style.position if style else 'center'
+    with_icon = not style or style.icon != 'text'
+    title_font = QFont("Tahoma", 20)
+    sub_font = QFont("Microsoft YaHei", 10)
+    painter.setFont(title_font)
+    desired = painter.fontMetrics().horizontalAdvance(heading)
+    painter.setFont(sub_font)
+    desired = max(desired, painter.fontMetrics().horizontalAdvance(tagline))
+    width = min(max(360, desired + 54), 660)
+    height = 254 if with_icon else 126
+    # Keep the greeting inside a narrow viewport without changing the photo crop.
+    scale = min(1., rect.width() / (width + 32), rect.height() / (height + 32))
+    if scale <= 0:
+        return
+    x, y = rect.center().x(), rect.center().y()
+    if position != 'center':
+        indent = (width/2 + 16) * scale
+        inset = (height/2 + 16) * scale
+        x = rect.left() + indent if position.endswith('left') else rect.right() - indent
+        y = rect.top() + inset if position.startswith('top') else rect.bottom() - inset
+    painter.save()
+    painter.translate(float(x), float(y))
+    painter.scale(scale, scale)
+    if image is not None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 252, 255, 224))
+        painter.drawRoundedRect(QRectF(-width/2, -height/2-6, width, height), 24, 24)
+    if with_icon:
+        if icon is None:
+            icon = app_icon().pixmap(QSize(128, 128), ratio)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(QRectF(-64, -115, 128, 128), icon, QRectF(icon.rect()))
+    else:
+        painter.translate(0, -68)
+    painter.setPen(QColor("#765d86"))
+    painter.setFont(title_font)
+    text_width = width - 36
+    painter.drawText(QRectF(-text_width/2, 25, text_width, 40), Qt.AlignmentFlag.AlignCenter,
+                     painter.fontMetrics().elidedText(heading, Qt.TextElideMode.ElideRight, text_width))
+    painter.setFont(sub_font)
+    painter.setPen(QColor("#80698d" if image is not None else "#a08baa"))
+    painter.drawText(QRectF(-text_width/2, 70, text_width, 30), Qt.AlignmentFlag.AlignCenter,
+                     painter.fontMetrics().elidedText(tagline, Qt.TextElideMode.ElideRight, text_width))
+    painter.restore()

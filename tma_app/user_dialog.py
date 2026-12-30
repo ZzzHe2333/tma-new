@@ -74,7 +74,27 @@ class UserDialog(QDialog):
         self.feedback = QLabel(); self.feedback.setWordWrap(True); layout.addWidget(self.feedback)
         if membership:
             layout.addStretch()
-        controls = QHBoxLayout(); controls.addStretch(); layout.addLayout(controls)
+        controls = QHBoxLayout()
+        if membership:
+            from .theme import action_icon
+            self.background_button = QPushButton(action_icon('HomeBackground'), '背景自定义')
+            self.background_button.setObjectName('HomeBackgroundButton')
+            self.background_button.setProperty('memberOnly', True)
+            self.background_button.setAutoDefault(False)
+            self.background_button.setToolTip('更换启动页背景和欢迎文字的显示方式。曲线和导出图片不受影响。')
+            self.background_button.clicked.connect(self.customize_background)
+            self.avatar.layout().addWidget(self.background_button)
+            self.style_button = QPushButton(action_icon('MemberStyle'), '个性装扮')
+            self.style_button.setObjectName('MemberStyleButton')
+            self.style_button.setProperty('memberOnly', True)
+            self.style_button.setAutoDefault(False)
+            self.style_button.setToolTip('设置头像框、昵称颜色与前缀，自定义启动页文字、图标和位置。')
+            self.style_button.clicked.connect(self.customize_style)
+            self.avatar.layout().addWidget(self.style_button)
+            self.avatar.changed.connect(self.update_home_avatar)
+            owner.membership_changed.connect(self.refresh)
+        controls.addStretch()
+        layout.addLayout(controls)
         self.submit = QPushButton('激活授权' if membership else '登录'); self.submit.setDefault(True)
         self.submit.clicked.connect(self.submit_values); controls.addWidget(self.submit)
         close = QPushButton('关闭'); close.clicked.connect(self.reject); controls.addWidget(close)
@@ -84,18 +104,50 @@ class UserDialog(QDialog):
             unit = max(44, (minimum.width()+20)//21, (minimum.height()+8)//9)
             self.resize(unit*21, unit*9)
 
-    def refresh(self):
+    def refresh(self, *_):
         data = account.load_account(); member = account.is_member(data)
         self.nickname.setText(data.get('nickname', ''))
-        self.nickname_label.setText(data.get('nickname') or '未登录')
-        self.nickname_label.setStyleSheet('color:#d62839; font-weight:bold;' if member else '')
+        nickname = data.get('nickname') or '未登录'
+        style = getattr(getattr(self.owner, 'mdi', None), 'home_style', None) if member else None
+        self.nickname_label.setText(style.display_name(nickname) if style else nickname)
+        self.nickname_label.setStyleSheet(style.nickname_css() if style else
+                                         ('color:#d62839; font-weight:bold;' if member else ''))
         self.state.setText('永久激活' if member else '未激活')
         self.activated.setText(data.get('activated_at', '—') if member else '—')
         if self.membership:
             self.member = member
             self.validity.setText('永久有效' if member else '未激活')
+            can_customize = member and self.owner.member_active and hasattr(self.owner, 'mdi')
+            self.background_button.setVisible(can_customize)
+            self.style_button.setVisible(can_customize)
+            self.avatar.set_decoration(style if can_customize else None)
             self.refresh_progress()
             self.submit.setVisible(not member); self.code.setVisible(not member); self.code_label.setVisible(not member)
+
+    def update_home_avatar(self):
+        area = getattr(self.owner, 'mdi', None)
+        if area and area.home_style and area.home_style.icon == 'avatar':
+            area.set_home_style(area.home_style, self.avatar.source_pixmap)
+
+    def customize_style(self):
+        if not (self.membership and self.owner.member_active and hasattr(self.owner, 'mdi') and account.is_member()):
+            return
+        from .member_style_dialog import MemberStyleDialog
+        dialog = self.findChild(MemberStyleDialog)
+        if dialog is not None and dialog.isVisible():
+            dialog.raise_()
+            return
+        MemberStyleDialog(self).open()
+
+    def customize_background(self):
+        if not (self.membership and self.owner.member_active and hasattr(self.owner, 'mdi') and account.is_member()):
+            return
+        from .home_background import HomeBackgroundDialog
+        dialog = self.findChild(HomeBackgroundDialog)
+        if dialog is not None and dialog.isVisible():
+            dialog.raise_()
+            return
+        HomeBackgroundDialog(self).open()
 
     def refresh_progress(self):
         from .achievements import vip_progress
@@ -136,7 +188,7 @@ def install(owner):
     owner.user_actions = {}
     for key, caption, tip in (
         ('login', '登录', '设置并保存本机使用的昵称；登录后可在“我的会员”激活授权。'),
-        ('membership', '我的会员', '查看昵称、机器码及会员状态；输入授权码绑定当前机器，成功后显示永久激活与红色昵称。'),
+        ('membership', '我的会员', '查看昵称、机器码及会员状态，输入授权码绑定当前机器。'),
         ('purchase', '购买会员', '显示购买会员的销售联系提示。')):
         action = menu.addAction(caption); action.setToolTip(tip); action.setStatusTip(tip)
         action.setObjectName('User'+key.title()); owner.user_actions[key] = action
@@ -161,8 +213,12 @@ def refresh_badge(owner):
     data = account.load_account(); member = account.is_member(data)
     owner.set_membership(member)
     nickname = data.get('nickname') or '未登录'
+    style = getattr(getattr(owner, 'mdi', None), 'home_style', None) if member else None
+    if style:
+        nickname = style.display_name(nickname)
+    owner.user_badge.setStyleSheet(style.nickname_css() if style else
+                                  ('color:#d62839; font-weight:bold;' if member else 'color:#89748f;'))
     owner.user_badge.setText(owner.user_badge.fontMetrics().elidedText(nickname, Qt.TextElideMode.ElideRight, 100))
-    owner.user_badge.setStyleSheet('color:#d62839; font-weight:bold;' if member else 'color:#89748f;')
     owner.user_badge.setToolTip(f'{nickname}\n'+('永久激活 · 会员昵称' if member else '可通过“用户 → 登录 / 我的会员”设置昵称和激活授权。'))
 
 

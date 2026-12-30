@@ -47,7 +47,18 @@ def _save(cancelled, path, key):
     from .ui_size import fallback_path
     if cancelled.is_set(): return
     data = {'version': 1, 'color': key}
-    try: write_json(path, data)
+    try:
+        # A concurrent read on Windows can briefly deny the final rename.
+        # Retry only on the settings worker and keep the existing fallback.
+        for delay in (0.015, 0.045, None):
+            try:
+                write_json(path, data)
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                    raise
+                if cancelled.wait(delay):
+                    return
     except OSError:
         fallback = fallback_path(path)
         if fallback is None or fallback == path: raise
@@ -115,7 +126,7 @@ def add_menu(owner, settings):
         state['revision'] += 1
         apply(owner, key); sync(key)
         state['pending'] = key
-        QTimer.singleShot(0, begin_save)
+        QTimer.singleShot(0, menu, begin_save)
 
     for key, label, _ in CHOICES:
         action = menu.addAction(label); action.setCheckable(True); action.setData(key)
