@@ -218,7 +218,10 @@ class ClassicMainWindow(MainWindow):
         self._limits_cleanup_signature=None
         self._session_smooth_rules=[]
         self._last_document=None
+        self._quick_note_job = None
+        self._quick_note_timer = None
         super().__init__()
+        self.membership_changed.connect(self._clear_quick_note)
         self.setStyleSheet(CLASSIC_STYLE)
         self.setPalette(classic_palette())
         self.setWindowTitle(f"{APP_NAME} {__version__}")
@@ -533,19 +536,30 @@ class ClassicMainWindow(MainWindow):
         spacer = QWidget(self)
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         commands.addWidget(spacer)
-        mark = QAction(action_icon("QuickDimensions"), "一键标注 T1、T2、H", self)
-        mark.setObjectName("QuickDimensions")
-        mark.setToolTip("VIP · 一键标注当前单图或叠图的 T1、T2、H，保留已有标注")
-        mark.triggered.connect(self.mark_current_dimensions)
-        commands.addAction(mark)
-        self.quick_dimensions_button = commands.widgetForAction(mark)
-        self.quick_dimensions_button.setObjectName("QuickDimensions")
-        self.quick_dimensions_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.quick_dimensions_button.setFixedSize(24, 24)
-        self.quick_dimensions_button.setStyleSheet(
-            "QToolButton { border: 2px solid #db3949; border-radius: 5px; background: #fff7f6; padding: 0; }"
-            "QToolButton:hover { background: #ffe4de; } QToolButton:pressed { background: #ffc8be; }")
-        self.member_control(mark)
+
+        def member_shortcut(name, caption, tip, handler):
+            action = QAction(action_icon(name), caption, self)
+            action.setObjectName(name)
+            action.setToolTip(tip)
+            action.triggered.connect(handler)
+            commands.addAction(action)
+            button = commands.widgetForAction(action)
+            button.setObjectName(name)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setFixedSize(24, 24)
+            button.setStyleSheet(
+                "QToolButton { border: 2px solid #db3949; border-radius: 5px; background: #fff7f6; padding: 0; margin: 1px; }"
+                "QToolButton:hover { background: #ffe4de; } QToolButton:pressed { background: #ffc8be; }")
+            self.member_control(action)
+            return button
+
+        self.quick_note_button = member_shortcut(
+            "QuickNote", "一键备注", "VIP · 一键备注：读取当前样品的 M，在图内左上角添加方法日志和称取质量",
+            self.quick_note)
+        self.quick_note_action = self.quick_note_button.defaultAction()
+        self.quick_dimensions_button = member_shortcut(
+            "QuickDimensions", "一键标注 T1、T2、H", "VIP · 一键标注当前单图或叠图的 T1、T2、H，保留已有标注",
+            self.mark_current_dimensions)
         self.batch_processing_button = QPushButton("批量处理", self)
         self.batch_processing_button.setObjectName("BatchProcessingButton")
         self.batch_processing_button.setIcon(action_icon("Signals1"))
@@ -802,6 +816,8 @@ class ClassicMainWindow(MainWindow):
     def document_activated(self, doc):
         if not isinstance(doc, PlotDocument) or self._activating or self._syncing_documents:
             return
+        if doc is not self._last_document:
+            self._clear_quick_note()
         self._activating = True
         if self.canvas is not None and self.canvas is not doc.canvas and (
                 self._drag_legend or self._drag_annotation or self._drag_measurement):
@@ -1541,6 +1557,8 @@ class ClassicMainWindow(MainWindow):
                         if not style['markdown']:
                             style.pop('markdown')
                     style.pop("content",None)
+                    if source != entry["values"]["text"]:
+                        entry.pop("quick_note", None)
                     entry["values"]["text"] = source
                     entry.setdefault("annotation",{}).setdefault("label_styles",{})["result"] = style
                     if block: entry["note_block"] = block
@@ -1564,6 +1582,8 @@ class ClassicMainWindow(MainWindow):
             return
         style = entry.setdefault("annotation", {}).setdefault("label_styles", {}).setdefault(annotation_key(annotation), {})
         if entry["kind"] == "note":
+            if source != entry["values"]["text"]:
+                entry.pop("quick_note", None)
             entry["values"]["text"] = source
             if color != initial_color:
                 style["color"] = color
@@ -1649,6 +1669,62 @@ class ClassicMainWindow(MainWindow):
         dialog.show()
         return dialog
 
+    _MISSING_MASS = "未读取到M，暂未生成"
+
+    def closeEvent(self, event):
+        self._clear_quick_note()
+        super().closeEvent(event)
+
+    def _clear_quick_note(self):
+        job, self._quick_note_job = self._quick_note_job, None
+        if job is not None:
+            job.cancel()
+            job.deleteLater()
+        if self._quick_note_timer is not None:
+            self._quick_note_timer.stop()
+            if self._MISSING_MASS in self.windowTitle():
+                # Qt restores the active MDI file name after the base title.
+                self.setWindowTitle(f"{APP_NAME} {__version__}")
+
+    def quick_note(self):
+        if not self.member_active or self._closing:
+            return
+        curve = self.current_data_curve()
+        if curve is None or curve not in self.visible_curves() or curve.axis not in self.axes:
+            self.statusBar().showMessage("请先打开样品曲线。", 4000)
+            return
+        if self._quick_note_job is not None and self._quick_note_job.requests == [(curve.uid, curve.sample_name)]:
+            return
+        self._clear_quick_note()
+        from .note_prefill import quick_mass
+        quick_mass(self, curve)
+
+    def _place_quick_note(self, curve, mass):
+        if mass is None:
+            if self._quick_note_timer is None:
+                self._quick_note_timer = QTimer(self)
+                self._quick_note_timer.setSingleShot(True)
+                self._quick_note_timer.timeout.connect(self._clear_quick_note)
+            self.setWindowTitle(f"{self.windowTitle()}    {self._MISSING_MASS}")
+            self._quick_note_timer.start(8000)
+            return
+        from .mass_lookup import format_note_text
+        text = format_note_text(mass)
+        # Repeated clicks refresh the same automatic note, preserving drag and style.
+        # A note whose text the user has edited belongs to the user.
+        for entry in reversed(self.results):
+            if (entry["kind"] == "note" and entry.get("quick_note") and entry.get("curve_id") == curve.uid
+                    and entry["domain"] == self.domain and entry["signal"] == curve.result_label
+                    and entry["operations"] == curve.operations):
+                entry["values"]["text"] = text
+                entry["annotation"].pop("hidden", None)
+                entry["annotation"].get("label_styles", {}).get("result", {}).pop("hidden", None)
+                self._show_note()
+                return
+        # Matplotlib anchors multiline plain text at the last line's baseline.
+        pixel = self.axes[curve.axis].transAxes.transform((.025, .885))
+        self._insert_note(curve, text, {"offset": (0, 0)}, pixel, quick=True)
+
     def add_note(self, *, blank=False, pixel=None):
         curves = self.visible_curves()
         c = self.selected()
@@ -1677,8 +1753,11 @@ class ClassicMainWindow(MainWindow):
         style = {"offset": (0, 0)} if blank else {}
         if label_style:
             style["label_styles"] = {"result": label_style}
+        self._insert_note(c, text, style, pixel, block=block)
+
+    def _insert_note(self, c, text, style, pixel, *, block=None, quick=False):
         axis = self.axes[c.axis]
-        # Only the current plot context menu supplies a click position.
+        # Manual notes without a placement start at the plot centre.
         if pixel is None or not axis.bbox.contains(*pixel):
             renderer = self.canvas.get_renderer()
             bounds = axis.get_window_extent(renderer)
@@ -1691,6 +1770,11 @@ class ClassicMainWindow(MainWindow):
                              "values": {"x": float(x), "y": float(y), "text": text}, "annotation": style})
         if block:
             self.results[-1]["note_block"] = block
+        if quick:
+            self.results[-1]["quick_note"] = True
+        self._show_note()
+
+    def _show_note(self):
         with QSignalBlocker(self.show_results):
             self.show_results.setChecked(True)
         self.touch(); self.refresh_results(); self.redraw()
@@ -2107,6 +2191,8 @@ class ClassicMainWindow(MainWindow):
 
     def _release_closed_plot(self, doc):
         """Detach controller references before a canvas is deleted by Qt."""
+        if self.figure is doc.figure:
+            self._clear_quick_note()
         self.invalidate_import_mass_targets({doc.key})
         if self._last_document is doc:self._last_document=None
         if self.figure is not doc.figure:return

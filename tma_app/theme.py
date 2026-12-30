@@ -128,6 +128,7 @@ _GLYPHS = {
     "HomeBackground": '<rect x="2" y="3" width="20" height="18" rx="3" fill="#f0e9fe"/><circle cx="8" cy="9" r="2" fill="#ffd092"/><path d="m3 17 5-4 3 2 5-6 5 6v4H3z" fill="#cbeada"/>',
     "MemberStyle": '<path d="M5 20 17 8l-2-2L3 18z" fill="#ebd8f7"/><path d="M7 2l1.2 3.8L12 7 8.2 8.2 7 12 5.8 8.2 2 7l3.8-1.2z" fill="#ffdf9c"/><path d="M17 13l1.1 3.4 3.4 1.1-3.4 1.1L17 22l-1.1-3.4-3.4-1.1 3.4-1.1z" fill="#f6c8db"/><path d="M19 2v4m-2-2h4"/>',
     "PlotBackground": '<path stroke="#126043" d="M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18"/>',
+    "QuickNote": '<path d="M6.5 20V4h6.8a5 5 0 0 1 0 10H6.5" stroke="#c1273e" stroke-width="3.5"/>',
     "QuickDimensions": '<path d="M14 2 4 14h7l-1 8 10-13h-7z" fill="#ffbd3d" stroke="#b43a26" stroke-width="1.7"/>',
     "ExportSvg": '<path d="M4 13v7h16v-7M12 15V3m-5 5 5-5 5 5"/>',
     "Share": '<circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 11 7-4M8 13l7 4"/>',

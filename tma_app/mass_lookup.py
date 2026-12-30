@@ -269,8 +269,8 @@ def format_note_text(mass=0.50):
             f"称取质量：{mass:.2f} mg")
 
 
-def note_text_for_curve(curve):
-    """GUI prefill: use already imported metadata, never wait for SMB/Excel."""
+def imported_mass_mg(curve):
+    """Return the matching imported weight without a manual-entry default."""
     metadata = curve.dataset.metadata
     if metadata.get('LookupMassSample') == [curve.sample_name]:
         try:
@@ -278,8 +278,12 @@ def note_text_for_curve(curve):
             unit = metadata.get('LookupMassUnit', ['mg'])[0]
             mass = value * (1000 if unit == 'g' else 1)
             if math.isfinite(mass) and mass > 0 and unit in ('', 'mg', 'g'):
-                return format_note_text(mass)
-        except (ValueError, TypeError, KeyError, IndexError): pass
-    # Opening a note is an editing operation. The import worker continues its
-    # existing mass lookup independently; do not issue another lookup here.
-    return format_note_text()
+                return mass
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError): pass
+    return None
+
+
+def note_text_for_curve(curve):
+    """Only the editable draft may prefill 0.50 when no weight is available."""
+    mass = imported_mass_mg(curve)
+    return format_note_text(mass) if mass is not None else format_note_text()

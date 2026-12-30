@@ -1,8 +1,50 @@
 """Nonblocking mass prefill; never overwrite a user's multiline edits."""
 from PySide6.QtWidgets import QPlainTextEdit
-from .mass_lookup import note_text_for_curve,format_note_text
+from .mass_lookup import note_text_for_curve, format_note_text, imported_mass_mg
 from .mass_jobs import MassLookupJob
-from .path_settings import settings_revision
+from .path_settings import cached_mass_source, settings_revision
+
+
+def quick_mass(owner, curve):
+    """Use a confirmed sample weight or query the configured table off the GUI thread."""
+    metadata = curve.dataset.metadata
+    source = metadata.get('LookupMassConfigSource')
+    if not metadata.get('LookupMassStatus') and (not source or source == [cached_mass_source()]):
+        mass = imported_mass_mg(curve)
+        if mass is not None:
+            owner._place_quick_note(curve, mass)
+            return
+
+    sample = curve.sample_name
+    document = owner.active_document()
+    domain = owner.domain
+    revision = settings_revision()
+    job = owner._quick_note_job = MassLookupJob([(curve.uid, sample)], None, owner)
+    matches = {}
+    job.row_ready.connect(matches.__setitem__)
+
+    def finished():
+        if owner._quick_note_job is not job:
+            return
+        owner._quick_note_job = None
+        job.deleteLater()
+        if (owner._closing or not owner.member_active or owner.active_document() is not document
+                or owner.domain != domain or owner.current_data_curve() is not curve
+                or curve.sample_name != sample or curve not in owner.visible_curves()
+                or curve.axis not in owner.axes):
+            return
+        from .mass_normalization import match_mass_mg
+        match = matches.get(curve.uid)
+        mass = None
+        if (revision == settings_revision() and not job.error_message and match is not None
+                and not match.unavailable and '源暂不可用' not in match.message):
+            mass = match_mass_mg(match)
+            if mass is not None:
+                owner.update_curve_mass(curve, match, source=job.resolved_source)
+        owner._place_quick_note(curve, mass)
+
+    job.finished.connect(finished)
+    job.start()
 
 
 def prepare(dialog,curve):
