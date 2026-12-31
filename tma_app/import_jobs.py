@@ -11,11 +11,15 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 _IMPORT_MASS_SLOTS = threading.BoundedSemaphore(2)
 
 
+class ParsedBatch(list):
+    """Worker-owned datasets, already independent even for repeated paths."""
+
+
 def run_import(paths, reader, cancelled, events, known_paths=None):
     # No QObject or window is captured by this worker. A slow SMB read can
     # return after cancellation without accessing Qt or keeping the app open.
     from .mass_lookup import MassMatch
-    datasets, failures, cache = [], [], {}
+    datasets, failures, cache = ParsedBatch(), [], {}
     known = None if known_paths is None else {os.path.normcase(os.path.abspath(p)) for p in known_paths}
     try:
         for path in paths:
@@ -27,9 +31,15 @@ def run_import(paths, reader, cancelled, events, known_paths=None):
                 if known is not None: key=os.path.normcase(str(Path(path).resolve()))
                 if cancelled.is_set(): return
                 if known is not None and key in known: continue
-                if key not in cache: cache[key]=reader(path)
+                # read_dataset already hands the worker an independent dataset.
+                # Nothing is published until this loop finishes, so the first
+                # instance can also serve as the template for duplicate opens.
+                if key in cache:
+                    dataset = deepcopy(cache[key])
+                else:
+                    dataset = reader(path)
+                    cache[key] = dataset
                 if cancelled.is_set(): return
-                dataset=deepcopy(cache[key])
                 dataset._import_ticket=uuid.uuid4().hex
                 dataset._mass_match=MassMatch(message='m 正在后台匹配')
                 datasets.append(dataset)
@@ -65,14 +75,24 @@ class ImportWorker(QObject):
 
     @Slot()
     def drain(self):
-        for _ in range(32):
+        # A busy reader can have hundreds of intermediate filenames queued.
+        # Publish only the last one in this tick and never let progress hide
+        # the final result or a subsequent import's status.
+        latest = None
+        for _ in range(512):
             if self.cancelled.is_set(): return
             try: message=self.events.get_nowait()
-            except queue.Empty: return
+            except queue.Empty: break
             kind,*args=message
+            if kind == 'progress':
+                latest = args[0]
+                continue
+            latest = None
             if kind=='finished':
                 self.timer.stop();self.finished.emit();return
             getattr(self,kind).emit(*args)
+        if latest is not None and not self.cancelled.is_set():
+            self.progress.emit(latest)
 
 
 def run_import_mass(requests, cancelled, events):

@@ -40,15 +40,14 @@ def clear_plot_content(base):
 
 def fit_y_gaps(owner,scale):
     axes=owner.axes
-    # A single Y axis only needs tick and label extents. Leave the expensive
-    # curves, legend and captions to the final queued paint. Multiple Y axes
-    # still need Matplotlib's joint spine/label layout before adjusting gaps.
+    # Ask each visible Y axis to position its ticks and label against its
+    # current spine. Measuring the full canvas here used to paint every curve,
+    # legend and result up to two extra times for a multi-axis graph.
     def measure():
-        if len(axes) != 1:
-            owner.canvas.draw()
         renderer = owner.canvas.get_renderer()
-        if len(axes) == 1:
-            axes[0].yaxis.get_tightbbox(renderer)
+        for axis in axes.values():
+            if axis.yaxis.get_visible():
+                axis.yaxis.get_tightbbox(renderer)
         return renderer
     renderer=measure();figure=owner.figure
     width=figure.bbox.width;left,right=figure.subplotpars.left,figure.subplotpars.right

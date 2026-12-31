@@ -5,9 +5,24 @@ matplotlib.use("QtAgg")
 matplotlib.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Microsoft YaHei", "DejaVu Sans"],
                           "axes.unicode_minus": False, "font.size": 9, "svg.fonttype": "none"})
 from shiboken6 import isValid
+from matplotlib.backend_bases import LocationEvent
 from matplotlib.figure import Figure
 from matplotlib.text import Text
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+
+
+class DocumentNavigation(NavigationToolbar2QT):
+    """Keep per-document history, pan and zoom without building a hidden button bar."""
+    toolitems = ()
+
+    def __init__(self, canvas, parent):
+        super().__init__(canvas, parent, coordinates=False)
+        self.hide()
+
+    def mouse_move(self, event):
+        # MainWindow.cursor_motion already reports the actual acquired sample.
+        # The regular toolbar also formats both axes on every mouse movement.
+        self._update_cursor(event)
 
 
 class PlotCanvas(FigureCanvasQTAgg):
@@ -21,10 +36,41 @@ class PlotCanvas(FigureCanvasQTAgg):
     def clear_drag(self):
         self._drag_frame = self._drag_background = None
 
+    def retire(self):
+        """Release pending frames and references before the MDI child is destroyed."""
+        self._draw_pending = False
+        self.plot_ready = False
+        self.clear_drag()
+        # Some Matplotlib versions keep the most recent mouse event globally,
+        # even after a canvas disappears. Don't disturb another window's event.
+        if getattr(getattr(LocationEvent, "_lastevent", None), "canvas", None) is self:
+            LocationEvent._lastevent = None
+
     def draw(self):
         self._deferred_resize = False
         self.clear_drag()
         super().draw()
+
+    def pick_renderer(self):
+        """Use the displayed frame for hit testing unless it needs a paint."""
+        if not self._is_drawing and (self._draw_pending or self._deferred_resize
+                                     or self.figure.stale or not hasattr(self, 'renderer')):
+            # Consume any queued repaint here, so a click immediately following
+            # a resize, zoom or label edit only pays for one up-to-date frame.
+            self._draw_pending = False
+            self.draw()
+        return self.get_renderer()
+
+    def print_figure(self, *args, **kwargs):
+        try:
+            return super().print_figure(*args, **kwargs)
+        finally:
+            # QtAgg sets _draw_pending after export but a vector backend need
+            # not post a Qt paint event. A pending flag without a queued paint
+            # would suppress all subsequent draw_idle calls until a resize.
+            if self.plot_ready and isValid(self):
+                self._draw_pending = False
+                self.draw_idle()
 
     def draw_idle(self):
         self.clear_drag()

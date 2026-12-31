@@ -11,13 +11,15 @@ native_modules = json.loads(subprocess.check_output(
     [sys.executable, str(Path(SPECPATH) / "tools/build_native_modules.py")], text=True
 ))
 native_names = {'tma_app.' + name for name in native_modules}
+# Matplotlib imports these dynamically from the requested file extension.
+vector_backends = ('matplotlib.backends.backend_svg', 'matplotlib.backends.backend_pdf')
 a = Analysis(
     ['run.py'],
     pathex=[],
     binaries=[(path, 'tma_app') for path in native_modules.values()],
     datas=[('tma_app\\assets', 'tma_app\\assets')] + copy_metadata('mcp'),
     hiddenimports=['uvicorn.loops.asyncio', 'uvicorn.protocols.http.h11_impl', 'uvicorn.lifespan.on',
-                   'matplotlib.backends.backend_svg', *sorted(native_names)],
+                   *vector_backends, *sorted(native_names)],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -25,6 +27,9 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+missing = set(vector_backends).difference(name for name, _, _ in a.pure)
+if missing:
+    raise RuntimeError('Missing plot export backends: ' + ', '.join(sorted(missing)))
 # Directory workers must not create matplotlib temporary folders before run.py
 # can dispatch them: forced cancellation cannot run that hook's atexit cleanup.
 # Retain normal GUI cache isolation with a conditional version of that hook.

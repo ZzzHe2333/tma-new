@@ -40,7 +40,11 @@ def quick_mass(owner, curve):
                 and not match.unavailable and '源暂不可用' not in match.message):
             mass = match_mass_mg(match)
             if mass is not None:
+                # A delayed import-time lookup must not overwrite the mass
+                # just used for this note, even after opening the file twice.
+                owner.invalidate_import_mass_targets({curve.dataset.document_key})
                 owner.update_curve_mass(curve, match, source=job.resolved_source)
+                owner.refresh_mass_display(curve.dataset)
         owner._place_quick_note(curve, mass)
 
     job.finished.connect(finished)

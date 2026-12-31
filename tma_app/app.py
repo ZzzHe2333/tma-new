@@ -29,7 +29,7 @@ from .point_labels import CURVE_VALUE_KINDS
 from .peak_integration import KINDS as INTEGRATION_KINDS
 from .legacy_t1_t2_h import format_plot_temp_c
 from .graph_options import render_style
-from .import_jobs import ImportWorker, ImportMassJob
+from .import_jobs import ImportWorker, ImportMassJob, ParsedBatch
 
 
 STYLE = CUTE_STYLE
@@ -59,10 +59,13 @@ class DataModel(QAbstractTableModel):
         self.rows = np.array([],dtype=int) if curve is None else curve.active_rows
         self.source_data = None if curve is None else curve.logical_dataset
         self.display_xy = None
+        self.x_bounds = None
         if curve is not None:
             try:
-                self.display_xy = curve.xy(domain)
-                self.display_xy=(self.display_xy[0]+display_x_offset,self.display_xy[1])
+                x, y = curve.xy(domain)
+                self.display_xy = (x + display_x_offset if display_x_offset else x, y)
+                if len(x):
+                    self.x_bounds = float(np.min(x)), float(np.max(x))
             except ValueError:
                 pass
 
@@ -227,14 +230,17 @@ class MainWindow(QMainWindow):
         dialog.show(); dialog.raise_()
         return dialog
 
-    def touch_cloud_usage(self):
+    def touch_cloud_usage(self, curves=None):
         import time
         from .cloud_storage import touch_path, cache_root
         now = time.monotonic()
-        for curve in self.visible_curves():
+        root = None
+        for curve in self.visible_curves() if curves is None else curves:
             path = str(curve.dataset.path)
-            if not Path(path).absolute().is_relative_to(cache_root().absolute()): continue
             if now - self._cloud_usage.get(path, -60) < 60: continue
+            if root is None:
+                root = cache_root().absolute()
+            if not Path(path).absolute().is_relative_to(root): continue
             self._cloud_usage[path] = now
             self._cloud_pending_use.add(path)
         if not self._cloud_pending_use or self.cloud_touch_job is not None: return
@@ -666,11 +672,15 @@ class MainWindow(QMainWindow):
             key = os.path.normcase(str(existing.path))
             counts[key] = max(counts.get(key, 0), existing.opening_index)
         unit_defaults=None;units_loaded=False
+        prepared = isinstance(datasets, ParsedBatch)
         for index, ds in enumerate(datasets):
             path_key = os.path.normcase(str(ds.path))
             previous_count = counts.get(path_key, 0)
             if ds.document_key in used or (not ds.instance_id and previous_count):
-                ds = deepcopy(ds)
+                # The worker has already isolated both the NumPy buffer and
+                # the metadata. Direct callers may pass the same object twice.
+                if not prepared or not hasattr(ds, '_mass_match'):
+                    ds = deepcopy(ds)
                 ds.instance_id = uuid.uuid4().hex
                 ds.opening_index = previous_count+1
                 datasets[index] = ds
@@ -806,7 +816,7 @@ class MainWindow(QMainWindow):
         previous = curve.dataset.metadata.get('LookupMass')
         self.update_curve_mass(curve, result, source=source)
         if result.value is not None or previous:
-            self.touch(); self.rebuild_files()
+            self.refresh_mass_display(curve.dataset)
 
     def refresh_mass_lookup(self, initial_matches=None, *, source_hint=None):
         from .mass_jobs import MassLookupJob
@@ -840,7 +850,7 @@ class MainWindow(QMainWindow):
         # requests for the same path whose workbook changed in the meantime.
         keys = {dataset.document_key for dataset, sample in targets.values()}
         self.invalidate_import_mass_targets(keys)
-        if self._mass_refresh_changed: self.touch(); self.rebuild_files()
+        if self._mass_refresh_changed: self.refresh_mass_display()
         self._mass_refresh_job = job = MassLookupJob([(key, sample) for key, (_, sample) in targets.items()],
                                                      source_hint, self, validate_source=source_hint is not None)
         job.row_ready.connect(self.mass_refresh_ready); job.finished.connect(self.mass_refresh_finished)
@@ -875,7 +885,7 @@ class MainWindow(QMainWindow):
         if settings_revision() != self._mass_refresh_revision:
             error = 'm 数据源已变化，请重新读取并核对重量。'
         self._mass_refresh_job = None; job.deleteLater()
-        if self._mass_refresh_changed: self.touch(); self.rebuild_files()
+        if self._mass_refresh_changed: self.refresh_mass_display()
         message = error or f"m 后台刷新完成：{self._mass_refresh_matches}/{len(self._mass_refresh_targets)} 个样品匹配成功"
         if self._mass_refresh_unavailable: message += '；数据源暂不可用，保留的重量请核对'
         self.statusBar().showMessage(message)
@@ -900,6 +910,43 @@ class MainWindow(QMainWindow):
         self._mass_refresh_changed=False
         self.statusBar().showMessage('已停止不再需要的 m 查询')
 
+    @staticmethod
+    def _file_tooltip(curve):
+        metadata = curve.dataset.metadata
+        tooltip = str(curve.dataset.path) + "\n" + curve.sample_name
+        mass = next((str(v).strip() for v in metadata.get("LookupMass", metadata.get("Mass", [])) if str(v).strip()), None)
+        if mass:
+            unit = " ".join(metadata.get("LookupMassUnit", []))
+            tooltip += f"\n质量 m = {mass} {unit}"
+            tooltip += "\n" + " ".join(metadata.get("LookupMassSource", []))
+            if metadata.get("LookupMassStatus"):
+                tooltip += "\n" + " ".join(metadata["LookupMassStatus"])
+        return tooltip
+
+    def _show_curve_metadata(self, curve):
+        from .file_information import snapshot
+        dataset = curve.dataset
+        self.metadata.setPlainText(json.dumps({
+            "文件信息": snapshot(curve), "来源": str(dataset.path), "SHA256": dataset.sha256,
+            "警告": dataset.warnings, "参数": dataset.metadata,
+        }, ensure_ascii=False, indent=2))
+
+    def refresh_mass_display(self, dataset=None):
+        """A weighing result affects metadata, not plotted values or confirmed normalization."""
+        self.touch()
+        # A tooltip change also emits itemChanged. Don't route it through the
+        # visibility handler, which redraws the graph and interrupts dragging.
+        with QSignalBlocker(self.files):
+            for row, curve in enumerate(self.curves):
+                if dataset is not None and curve.dataset is not dataset:
+                    continue
+                item = self.files.topLevelItem(row)
+                if item is not None and item.data(0, Qt.ItemDataRole.UserRole) == curve.uid:
+                    item.setToolTip(0, self._file_tooltip(curve))
+        selected = self.selected()
+        if selected is not None and (dataset is None or selected.dataset is dataset):
+            self._show_curve_metadata(selected)
+
     def rebuild_files(self):
         self.prune_mass_refresh_targets()
         current = self.files.currentItem()
@@ -907,30 +954,27 @@ class MainWindow(QMainWindow):
         if previous_uid is None:
             previous = self.selected()
             previous_uid = previous.uid if previous is not None else None
-        self._updating = True
-        self.files.clear()
+        items = []
+        selected = None
         for curve in self.curves:
             item = QTreeWidgetItem([curve.dataset.display_name, f"{curve.sample_count:,}"])
             item.setData(0, Qt.ItemDataRole.UserRole, curve.uid)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, Qt.CheckState.Checked if curve.visible else Qt.CheckState.Unchecked)
             item.setForeground(0, QColor(curve.color))
-            tooltip = str(curve.dataset.path) + "\n" + curve.sample_name
-            mass = next((str(v).strip() for v in curve.dataset.metadata.get("LookupMass", curve.dataset.metadata.get("Mass", [])) if str(v).strip()), None)
-            if mass:
-                unit = " ".join(curve.dataset.metadata.get("LookupMassUnit", []))
-                tooltip += f"\n质量 m = {mass} {unit}"
-                tooltip += "\n" + " ".join(curve.dataset.metadata.get("LookupMassSource", []))
-                if curve.dataset.metadata.get('LookupMassStatus'):
-                    tooltip += "\n" + " ".join(curve.dataset.metadata['LookupMassStatus'])
-            item.setToolTip(0, tooltip)
-            self.files.addTopLevelItem(item)
+            item.setToolTip(0, self._file_tooltip(curve))
+            items.append(item)
             if curve.uid == previous_uid:
-                self.files.setCurrentItem(item)
+                selected = item
+        with QSignalBlocker(self.files):
+            self.files.clear()
+            self.files.addTopLevelItems(items)
+            if selected is not None:
+                self.files.setCurrentItem(selected)
         source_count = len({c.dataset.document_key for c in self.curves})
         self.count_label.setText(f"{source_count} 个文件 · {len(self.curves)} 条曲线")
-        self._updating = False
-        self.selection_changed()
+        if not getattr(self, '_import_batch', False):
+            self.selection_changed()
 
     def selection_changed(self):
         if self._updating:
@@ -938,6 +982,7 @@ class MainWindow(QMainWindow):
         c = self.selected()
         self._updating = True
         self.y_box.clear()
+        model = DataModel(c, self.domain, self.display_x_offset(c))
         if c:
             self.y_box.addItems([s.label for s in c.logical_dataset.signals])
             self.y_box.setEnabled(c.derived is None)
@@ -952,17 +997,13 @@ class MainWindow(QMainWindow):
             self.offset_box.setValue(c.display_y_offset())
             self.color_button.setStyleSheet(f"color: {c.color}; font-weight: 600;")
             self.operation_label.setText("处理记录：" + (" → ".join(c.operations) or (c.derived['label'] if c.derived is not None else "原始信号")))
-            from .file_information import snapshot
-            self.metadata.setPlainText(json.dumps({"文件信息":snapshot(c),"来源": str(c.dataset.path), "SHA256": c.dataset.sha256, "警告": c.dataset.warnings, "参数": c.dataset.metadata}, ensure_ascii=False, indent=2))
-            try:
-                x, _ = c.xy(self.domain)
-                self.lo_box.setValue(float(np.min(x)))
-                self.hi_box.setValue(float(np.max(x)))
-            except ValueError:
-                pass
+            self._show_curve_metadata(c)
+            if model.x_bounds is not None:
+                self.lo_box.setValue(model.x_bounds[0])
+                self.hi_box.setValue(model.x_bounds[1])
         else:
             self.metadata.clear()
-        self.table.setModel(DataModel(c,self.domain,self.display_x_offset(c)))
+        self.table.setModel(model)
         self._updating = False
         self.redraw()
 
@@ -1084,7 +1125,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas, 1)
 
-    def redraw(self, *_, visible=None, reuse_axis=None):
+    def redraw(self, *_, visible=None, reuse_axis=None, interactive=True):
         if getattr(self, '_import_batch', False): return
         if not hasattr(self, "figure"):
             return
@@ -1093,9 +1134,9 @@ class MainWindow(QMainWindow):
         from .label_text import annotate
         self.figure._notification_revision = getattr(self.figure, '_notification_revision', 0) + 1
         if visible is None:
-            self.touch_cloud_usage()
             visible = self.visible_curves()
-        if hasattr(self, "span"):
+            self.touch_cloud_usage(visible)
+        if interactive and hasattr(self, "span"):
             self.span.disconnect_events()
         if reuse_axis is None:
             self.figure.clear()
@@ -1106,7 +1147,9 @@ class MainWindow(QMainWindow):
             base = reuse_axis
         self.axes = {0: base}
         used = {c.axis for c in visible}
-        self.figure.subplots_adjust(left=.16 if 3 in used else .10, right=.77 if 2 in used else .87, top=.89, bottom=.14)
+        classic = hasattr(self, 'mdi')
+        if not classic:
+            self.figure.subplots_adjust(left=.16 if 3 in used else .10, right=.77 if 2 in used else .87, top=.89, bottom=.14)
         for axis_id in sorted(used - {0}):
             axis = base.twinx()
             if axis_id == 2:
@@ -1126,6 +1169,16 @@ class MainWindow(QMainWindow):
         self._drag_measurement = None
         skipped = []
         x_description = None
+        # Bucket once in insertion order. Older records without a curve id
+        # can belong to any matching signal from the same source.
+        results_by_source = {}
+        if self.show_results.isChecked():
+            entries = [r for r in self.results if r is not self._editing_measurement]
+            if self._pending_measurement is not None:
+                entries.append(self._pending_measurement)
+            for result in entries:
+                if not result.get("annotation", {}).get("hidden", False) and result["domain"] == self.domain:
+                    results_by_source.setdefault(result["sha256"], []).append(result)
         for c in visible:
             try:
                 x, y = c.xy(self.domain)
@@ -1148,7 +1201,7 @@ class MainWindow(QMainWindow):
             style = render_style(c.style)
             gaps=np.flatnonzero(np.diff(c.active_rows)!=1)+1 if c.data_indices is not None else ()
             dx=self.display_x_offset(c)
-            px,py=x+dx,y
+            px,py=(x+dx if dx else x),y
             if len(gaps):px,py=np.insert(px,gaps,np.nan),np.insert(py,gaps,np.nan)
             line, = axis.plot(px, py, color=c.color, lw=c.width, ls=style, marker=c.marker or ("." if c.style == "None" else ""), markevery=max(1, len(x)//60), ms=3, label=label if c.show_legend else "_nolegend_")
             line._tma_curve_uid = c.uid
@@ -1156,14 +1209,12 @@ class MainWindow(QMainWindow):
                 handles.append(line)
                 labels.append(label)
             self._plot_artists.append((c, x, y))
-            if self.show_results.isChecked():
-                entries = [r for r in self.results if r is not self._editing_measurement]
-                if self._pending_measurement is not None: entries.append(self._pending_measurement)
+            entries = results_by_source.get(c.dataset.sha256)
+            if entries:
                 transform = c.result_transform(self.domain)
                 overlay = c.appearance_mode == 'overlay'
                 source_transform = dict(transform, offset=(c.normal_appearance or {}).get('offset', c.offset))
-                matching = [r for r in entries if not r.get("annotation", {}).get("hidden", False) and r["sha256"] == c.dataset.sha256 and r["domain"] == self.domain
-                            and r.get("curve_id", c.uid) == c.uid
+                matching = [r for r in entries if r.get("curve_id", c.uid) == c.uid
                             and r["signal"] == c.result_label and r["operations"] == c.operations
                             and (r["transform"] == transform or
                                  (r["kind"] == "note" and
@@ -1257,16 +1308,17 @@ class MainWindow(QMainWindow):
                             axis.plot(fitx+dx, vals[prefix + "_slope"] * fitx + vals[prefix + "_intercept"], ":", color=c.color, lw=1, alpha=.7)
         for idx, axis in self.axes.items():
             axis.set_ylabel(axis_labels.get(idx, "信号") if idx == 0 or idx in units else "")
-            if reuse_axis is None:
+            if not classic and reuse_axis is None:
                 axis.tick_params(colors="#6b788c", labelsize=8)
                 for spine in axis.spines.values():
                     spine.set_color("#ccd5e3")
-        base.set_xlabel(self._plot_artists[0][0].x_label(self.domain) if self._plot_artists else self.domain)
-        base.grid(True, color="#e7edf5", lw=.7)
         base.set_axisbelow(True)
-        base.set_title("THERMAL ANALYSIS  /  " + (f"{len(handles)} curves" if handles else "Workspace"), loc="left", fontsize=10, color="#4d607c", pad=16)
+        if not classic:
+            base.set_xlabel(self._plot_artists[0][0].x_label(self.domain) if self._plot_artists else self.domain)
+            base.grid(True, color="#e7edf5", lw=.7)
+            base.set_title("THERMAL ANALYSIS  /  " + (f"{len(handles)} curves" if handles else "Workspace"), loc="left", fontsize=10, color="#4d607c", pad=16)
         if self._plot_artists:
-            if handles and not hasattr(self, 'mdi'):
+            if handles and not classic:
                 from .legend import cache_draw_positions
                 cache_draw_positions(base.legend(handles, labels, loc="best", fontsize=8, framealpha=.94, edgecolor="#e3e9f2"))
         else:
@@ -1274,9 +1326,11 @@ class MainWindow(QMainWindow):
             base.text(.5, .44, "导入 .001 / .002 / .003 等 TA 数据\n选择信号、叠加曲线，并在区间内进行分析", ha="center", va="center", transform=base.transAxes, fontsize=11, color="#8392a5", linespacing=1.8)
         if skipped:
             base.text(.01, .01, "\n".join(skipped[:3]), transform=base.transAxes, color="#ad6235", fontsize=8)
-        self.span = SpanSelector(base, self.range_selected, "horizontal", useblit=False, props={"alpha": .14, "facecolor": "#2671de"}, interactive=True)
-        self.span.set_active(self.range_enabled.isChecked())
-        self.canvas.draw_idle()
+        if interactive:
+            self.span = SpanSelector(base, self.range_selected, "horizontal", useblit=False, props={"alpha": .14, "facecolor": "#2671de"}, interactive=True)
+            self.span.set_active(self.range_enabled.isChecked())
+        if not classic:
+            self.canvas.draw_idle()
 
     def enable_range(self, active):
         if active and self.toolbar.mode:
@@ -1410,12 +1464,16 @@ class MainWindow(QMainWindow):
                 self.canvas.draw_idle()
                 return
         if not self._result_annotations: return
-        renderer = self.canvas.get_renderer()
+        pick = getattr(self.canvas, 'pick_renderer', None)
+        renderer = pick() if pick is not None else self.canvas.get_renderer()
         for result, annotation in reversed(self._result_annotations):
             if isinstance(annotation, EndpointAnnotation):
                 if not annotation._check_xy(renderer):
                     continue
-                annotation.update_positions(renderer)
+                # The last completed draw already applied the edge adjustment.
+                # Reapplying it purely to hit-test would mark the figure stale.
+                if pick is None or not hasattr(annotation, 'display_offset'):
+                    annotation.update_positions(renderer)
             if annotation.get_visible() and annotation.get_text() and Text.get_window_extent(annotation, renderer).contains(event.x, event.y):
                 if isinstance(annotation, EndpointAnnotation):
                     annotation.drag_origin = annotation.display_offset
@@ -2355,6 +2413,9 @@ def main():
     if verify_mode:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     application = QApplication(sys.argv)
+    if "--modern" not in sys.argv:
+        from .color_theme import StartupTheme
+        startup_theme = StartupTheme(application)
     application.setApplicationName(APP_NAME)
     application.setWindowIcon(app_icon())
     application.setPalette(cute_palette())
@@ -2365,8 +2426,8 @@ def main():
         window = MainWindow()
     else:
         from .classic import ClassicMainWindow, CLASSIC_STYLE
-        application.setStyleSheet(CLASSIC_STYLE)
-        window = ClassicMainWindow()
+        startup_theme.apply_initial(application, CLASSIC_STYLE)
+        window = ClassicMainWindow(startup_theme=startup_theme)
     if verify_mode and os.environ.get('ZZZHE_TMA_QA_HIDE_WINDOW')=='1':
         window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen,True)
     if "--modern" not in sys.argv and (not verify_mode or batch_live_verify or ui_size_verify or ui_menu_verify or overlay_user_verify or printing_verify or edited_area_verify):

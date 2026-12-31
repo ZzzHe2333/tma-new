@@ -6,7 +6,7 @@ toolbar order and plot typography follow the supplied original screenshot.
 from __future__ import annotations
 
 import json
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 from contextlib import contextmanager
 from io import BytesIO
@@ -42,6 +42,13 @@ def nice_limits(values):
         lo, hi = lo - pad, hi + pad
     ticks = MaxNLocator(nbins=5, steps=[1, 2, 5, 10]).tick_values(lo, hi)
     return (float(ticks[0]), float(ticks[-1])), ticks
+
+
+def _combined_limits(series):
+    """The automatic ticks only depend on the extrema, even for shifted X."""
+    bounds = [(np.min(values) + offset, np.max(values) + offset)
+              for values, offset in series if len(values)]
+    return nice_limits(bounds)
 
 
 def localized_signal(label):
@@ -97,23 +104,94 @@ class PlotDocument(QMdiSubWindow):
         self.plot_axes = {}
         self.plot_ticks = {}
         self.plot_ranges = {}
-        from .plot_backend import Figure, PlotCanvas, NavigationToolbar2QT
+        self._owner = owner
+        self._surface = PlotSurface(self)
+        self.setWidget(self._surface)
+        self.setWindowTitle(title)
+        self.setWindowIcon(app_icon())
+        self.resize(790, 590)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+
+    @property
+    def surface(self):
+        # The file list, the window menu and archives need the document identity
+        # immediately. Only a displayed graph needs Matplotlib and its controls.
+        if self._surface.canvas is None:
+            self._surface.initialize(self._owner, self)
+        return self._surface
+
+    @property
+    def canvas(self):
+        return self.surface.canvas
+
+    @property
+    def figure(self):
+        return self.surface.figure
+
+    @property
+    def navigation(self):
+        return self.surface.navigation
+
+    @property
+    def share_button(self):
+        return self.surface.share_button
+
+    @property
+    def mark_dimensions_button(self):
+        return self.surface.mark_dimensions_button
+
+    @property
+    def mass_normalize_button(self):
+        return self.surface.mass_normalize_button
+
+    @property
+    def overlay_data_button(self):
+        return self.surface.overlay_data_button
+
+    def update_member_buttons(self, visible):
+        if self._surface.canvas is not None:
+            self._surface.update_member_buttons(visible)
+
+    def closeEvent(self, event):
+        self.closed_document.emit(self)
+        event.accept()
+
+    def dispose(self):
+        # Matplotlib callbacks can outlive the native widget. Don't create a
+        # plot merely to tear it down when closing an unvisited document.
+        if self._surface.canvas is not None:
+            self._surface.canvas.retire()
+        self.deleteLater()
+
+
+class PlotSurface(QWidget):
+    def __init__(self, document):
+        super().__init__()
+        self.document = document
+        self.canvas = None
+
+    def sizeHint(self):
+        # Without a layout Qt otherwise collapses unvisited cascaded windows
+        # to just their title bar.
+        return super().sizeHint() if self.canvas is not None else QSize(782, 562)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.canvas is None or not self.canvas.plot_ready:
+            self.document._owner._queue_exposed_plot(self.document)
+
+    def initialize(self, owner, doc):
+        from .plot_backend import DocumentNavigation, Figure, PlotCanvas
         self.figure = Figure(facecolor="white")
         self.canvas = PlotCanvas(self.figure)
         # The toolbar keeps its canvas/figure alive. Own it with this document
         # so closing a graph also releases the hidden navigation and callbacks.
-        self.navigation = NavigationToolbar2QT(self.canvas, self)
-        self.navigation.hide()
-        content = QWidget()
-        content.setStyleSheet("background: white;")
-        layout = QVBoxLayout(content)
+        self.navigation = DocumentNavigation(self.canvas, doc)
+        self.setStyleSheet("background: white;")
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.canvas)
-        self.setWidget(content)
-        self.setWindowTitle(title)
-        self.setWindowIcon(app_icon())
-        self.resize(790, 590)
         self.canvas.mpl_connect("motion_notify_event", owner.cursor_motion)
         self.canvas.mpl_connect("resize_event", owner.canvas_resized)
         self.canvas.mpl_connect("button_press_event", owner.analysis_click)
@@ -123,27 +201,26 @@ class PlotDocument(QMdiSubWindow):
         self.canvas.mpl_connect("key_press_event", owner.measurement_key)
         self.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.canvas.customContextMenuRequested.connect(lambda point: owner.show_plot_context_menu(self, point))
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.canvas.customContextMenuRequested.connect(lambda point: owner.show_plot_context_menu(doc, point))
         self.mass_normalize_button=QPushButton('统一化',self.canvas)
         self.mass_normalize_button.setObjectName('MassNormalizeButton')
         self.mass_normalize_button.setFixedSize(112,28)
         self.mass_normalize_button.setToolTip('逐条确认 m，将当前叠图换算到 0.50 mg')
         self.mass_normalize_button.setStyleSheet('QPushButton {background:#dff2eb; color:#4b7770; border:1px solid #bdded2; border-radius:6px;} QPushButton:hover {background:#d1eae0;}')
-        self.mass_normalize_button.clicked.connect(lambda:owner.show_mass_normalization(self))
+        self.mass_normalize_button.clicked.connect(lambda:owner.show_mass_normalization(doc))
         self.overlay_data_button = QPushButton('获取数据', self.canvas)
         self.overlay_data_button.setObjectName('OverlayDataButton')
         self.overlay_data_button.setFixedSize(96, 28)
         self.overlay_data_button.setStyleSheet(self.mass_normalize_button.styleSheet())
         self.overlay_data_button.setToolTip('查看当前叠图的样品数据、匹配粒径记录并导出粒径叠图')
-        self.overlay_data_button.clicked.connect(lambda: owner.show_overlay_data(self))
+        self.overlay_data_button.clicked.connect(lambda: owner.show_overlay_data(doc))
         self.mark_dimensions_button = QPushButton('一键标注尺寸变化', self.canvas)
         self.mark_dimensions_button.setObjectName('MarkOverlayDimensions')
         self.mark_dimensions_button.setFixedSize(140, 28)
         self.mark_dimensions_button.setStyleSheet(self.mass_normalize_button.styleSheet())
         self.mark_dimensions_button.setToolTip('为当前叠图中尚未标注的尺寸曲线补上 T1、T2 和 H，可在对应单图调整结果。')
-        self.update_member_buttons(owner.member_active and owner._is_overlay(key))
-        self.mark_dimensions_button.clicked.connect(lambda: owner.mark_overlay_dimensions(self))
+        self.update_member_buttons(owner.member_active and owner._is_overlay(doc.key))
+        self.mark_dimensions_button.clicked.connect(lambda: owner.mark_overlay_dimensions(doc))
         self.share_button = PlotShareButton(self.canvas)
         self.share_button.setObjectName('PlotShareButton')
         self.share_button.setAccessibleName('分享当前图像')
@@ -159,13 +236,17 @@ class PlotDocument(QMdiSubWindow):
 
         def share():
             from .feature_usage import record
-            if owner.active_document() is not self:
-                owner.mdi.setActiveSubWindow(self)
+            if owner.active_document() is not doc:
+                owner.mdi.setActiveSubWindow(doc)
             owner.show_share()
             record("Share", "分享")
 
         self.share_button.doubleClicked.connect(share)
         self.canvas.installEventFilter(self)
+        # A plot can first be accessed after the subwindow has already been
+        # maximized. Size it synchronously before computing ticks and labels.
+        self.canvas.show()
+        layout.activate()
         self.position_mass_button()
 
     def update_member_buttons(self, visible):
@@ -191,21 +272,9 @@ class PlotDocument(QMdiSubWindow):
         if watched is self.canvas and event.type()==QEvent.Type.Resize:self.position_mass_button()
         return super().eventFilter(watched,event)
 
-    def closeEvent(self, event):
-        self.closed_document.emit(self)
-        event.accept()
-
-    def dispose(self):
-        # Matplotlib queues _draw_idle with singleShot. It can outlive the Qt
-        # canvas unless its pending flag is cleared before deferred deletion.
-        self.canvas._draw_pending = False
-        self.canvas.plot_ready = False
-        self.canvas.clear_drag()
-        self.deleteLater()
-
-
 class ClassicMainWindow(MainWindow):
-    def __init__(self):
+    def __init__(self, *, startup_theme=None):
+        self._startup_theme = startup_theme
         self.documents = {}
         self._syncing_documents = False
         self._activating = False
@@ -219,11 +288,13 @@ class ClassicMainWindow(MainWindow):
         self._session_smooth_rules=[]
         self._last_document=None
         self._quick_note_job = None
-        self._quick_note_timer = None
+        self._title_notice = None
         super().__init__()
         self.membership_changed.connect(self._clear_quick_note)
-        self.setStyleSheet(CLASSIC_STYLE)
-        self.setPalette(classic_palette())
+        self.setProperty('tma-theme-original', CLASSIC_STYLE)
+        self.setStyleSheet(QApplication.instance().styleSheet() if startup_theme is not None else CLASSIC_STYLE)
+        self._startup_theme = None
+        self.setPalette(QApplication.instance().palette() if startup_theme is not None else classic_palette())
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.setWindowIcon(app_icon())
         self.resize(1400, 900)
@@ -231,6 +302,10 @@ class ClassicMainWindow(MainWindow):
         self._plot_resize_timer = QTimer(self)
         self._plot_resize_timer.setSingleShot(True)
         self._plot_resize_timer.timeout.connect(self._redraw_after_resize)
+        self._exposed_plots = {}
+        self._exposure_timer = QTimer(self)
+        self._exposure_timer.setSingleShot(True)
+        self._exposure_timer.timeout.connect(self._paint_exposed_plot)
 
     def _callbacks(self):
         return {
@@ -319,7 +394,7 @@ class ClassicMainWindow(MainWindow):
         from .ui_size import add_size_menu
         self.ui_size_menu = add_size_menu(self, settings_menu)
         from .color_theme import add_menu as add_color_menu
-        add_color_menu(self, settings_menu)
+        add_color_menu(self, settings_menu, self._startup_theme)
 
         def append(parent, item):
             caption, name = item["caption"], item["name"]
@@ -798,13 +873,70 @@ class ClassicMainWindow(MainWindow):
 
     def active_document(self):
         if not hasattr(self,"mdi"):return None
+        if getattr(self, '_preview_document', None) is not None:
+            return self._preview_document
         current=self.mdi.activeSubWindow()
-        if isinstance(current,PlotDocument) and any(current is doc for doc in self.documents.values()):return current
+        if isinstance(current,PlotDocument) and self.documents.get(current.key) is current:return current
         # Windows may temporarily clear QMdiArea's active child while a modal
         # window closes or another application receives focus. Keep the logical
         # document only while it is still attached to this workspace.
         previous=getattr(self,"_last_document",None)
-        return previous if any(previous is doc for doc in self.documents.values()) else None
+        return previous if previous is not None and self.documents.get(previous.key) is previous else None
+
+    def _queue_exposed_plot(self, doc):
+        # A maximized document covers every other child. On tile/cascade or
+        # restore, the newly exposed surfaces need their first plot too.
+        if self._closing or not hasattr(self, '_exposure_timer') or self.documents.get(doc.key) is not doc:
+            return
+        current = self.active_document()
+        if current is None or current is doc or current.isMaximized() or doc.isMinimized():
+            return
+        self._exposed_plots[doc.key] = doc
+        if not self._exposure_timer.isActive():
+            self._exposure_timer.start(0)
+
+    def _paint_exposed_plot(self):
+        # Draw one child per event-loop turn, never by activating it. Changing
+        # activation would interrupt point selection and replace the data table.
+        current = self.active_document()
+        if current is None or current.isMaximized() or getattr(self, '_closing', False):
+            self._exposed_plots.clear()
+            return
+        while self._exposed_plots:
+            key, doc = self._exposed_plots.popitem()
+            if self.documents.get(key) is not doc or doc is current or doc.isMinimized():
+                continue
+            surface = doc.widget()
+            if surface.visibleRegion().isEmpty() or (surface.canvas is not None and surface.canvas.plot_ready):
+                continue
+            if self._exposed_plots:
+                self._exposure_timer.start(0)
+            with self._preview_plot(doc):
+                self.redraw()
+            break
+
+    @contextmanager
+    def _preview_plot(self, doc):
+        # Only the presentation changes. Share the arrays, but keep the active
+        # graph's appearance, result handles, selection and drag state intact.
+        curves = [copy(curve) for curve in self._document_curves(doc)]
+        for curve in curves:
+            curve.activate_view(doc.key if self._is_overlay(doc.key) else None)
+        fields = ('curves', 'domain', 'figure', 'canvas', 'toolbar', 'axes',
+                  '_plot_artists', '_result_annotations', '_measurement_artists',
+                  '_drag_annotation', '_drag_measurement', '_drag_legend',
+                  '_pending_measurement', '_editing_measurement')
+        saved = {key: getattr(self, key) for key in fields}
+        self._preview_document = doc
+        try:
+            self.curves = curves
+            self.domain = self.plot_options[doc.key].get('x_domain') or self.domain
+            self._pending_measurement = self._editing_measurement = None
+            yield
+        finally:
+            self._preview_document = None
+            for key, value in saved.items():
+                setattr(self, key, value)
 
     def _mdi_document_activated(self, doc):
         # Regaining application focus can announce the same MDI child again.
@@ -881,11 +1013,13 @@ class ClassicMainWindow(MainWindow):
         if curve is None or not hasattr(self,"mdi"):return 0.
         doc=self.active_document()
         if not isinstance(doc,PlotDocument) or not self._is_overlay(doc.key):return 0.
+        step = self.plot_options.get(doc.key, {}).get("axis_x_offsets", (0.,)*4)[curve.axis]
+        if not step:
+            return 0.
         members=[c for c in self._document_curves(doc) if c.overlay_enabled and c.axis==curve.axis]
         position=next((i for i,c in enumerate(members) if c.uid==curve.uid),None)
         if position is None:return 0.
-        options=self.plot_options.get(doc.key,{})
-        return float(position*options.get("axis_x_offsets",[0.]*4)[curve.axis])
+        return float(position*step)
 
     def change_domain(self, index):
         if self._updating or not hasattr(self, "mdi"): return
@@ -1017,18 +1151,19 @@ class ClassicMainWindow(MainWindow):
         active = self.active_document()
         if not isinstance(active, PlotDocument):
             return
-        if hasattr(self, '_plot_resize_timer'):
+        preview = getattr(self, '_preview_document', None) is not None
+        if not preview and hasattr(self, '_plot_resize_timer'):
             self._plot_resize_timer.stop()
         from matplotlib.ticker import MaxNLocator, AutoMinorLocator, MultipleLocator, FuncFormatter
         from matplotlib.lines import Line2D
         from .legend import render_legend
-        self.touch_cloud_usage()
         self._drag_legend = None
         self.figure, self.canvas, self.toolbar = active.figure, active.canvas, active.navigation
         self.canvas.plot_ready=True
         curves = self.visible_curves()
-        options = self.plot_options.get(active.key, default_plot_options())
-        if self._is_overlay(active.key):
+        self.touch_cloud_usage(curves)
+        options = self.plot_options.get(active.key) or default_plot_options()
+        if not preview and self._is_overlay(active.key):
             from .mass_normalization import invalidate_incomplete
             invalidate_incomplete(self,active)
         signature = (self.domain, tuple((id(c.dataset), c.y_index, c.axis, c.x_shift, c.scale, c.mass_normalization_factor, c.offset,self.display_x_offset(c), id(c.working),tuple(sorted((c.unit_options or {}).items())),
@@ -1045,7 +1180,7 @@ class ClassicMainWindow(MainWindow):
         frame_key = standard_frame_key(self.figure, used, options, enlargement)
         reusable = reusable_axis(active, frame_key, old_limits) if restored_limits is None else None
         active.frame_key = None  # Never reuse a partially rebuilt graph.
-        MainWindow.redraw(self, visible=curves, reuse_axis=reusable)
+        MainWindow.redraw(self, visible=curves, reuse_axis=reusable, interactive=not preview)
         # Measured reference paper: 1920x951, frame (217,97)-(1800,856).
         # Normalize the paper geometry so window resizing and exports agree.
         self.figure.subplots_adjust(left=min(.30, (.20 if 3 in used else 217/1920)*enlargement),
@@ -1053,10 +1188,10 @@ class ClassicMainWindow(MainWindow):
             top=1-min(.22,97/951*enlargement), bottom=min(.24,95/951*enlargement))
         scale = max(.25, self.figure.bbox.width / 1920)
         base = self.axes[0]
-        base.set_title("", loc="left")
-        base.set_title("")
         from .plot_background import settings, render
         background = settings(self)
+        x_bounds = None
+        curve_lines = {}
         for index, axis in self.axes.items():
             axis.grid(False, which="both")
             if index == 0 and background["grid"] == "legacy":
@@ -1084,11 +1219,13 @@ class ClassicMainWindow(MainWindow):
             elif reusable is None:
                 matching = [(c, x, y) for c, x, y in self._plot_artists if c.axis == index]
                 if matching:
-                    ylim, yticks = nice_limits(np.concatenate([y for c, x, y in matching]))
+                    ylim, yticks = _combined_limits((y, 0.) for c, x, y in matching)
                     axis.set_ylim(*ylim)
                     axis.set_yticks(yticks)
                 if self._plot_artists:
-                    xlim, xticks = nice_limits(np.concatenate([x+self.display_x_offset(c) for c, x, y in self._plot_artists]))
+                    if x_bounds is None:
+                        x_bounds = _combined_limits((x, self.display_x_offset(c)) for c, x, y in self._plot_artists)
+                    xlim, xticks = x_bounds
                     axis.set_xlim(*xlim)
                     axis.set_xticks(xticks)
             if not options["auto_x"] and options["x_limits"] is not None:
@@ -1115,6 +1252,8 @@ class ClassicMainWindow(MainWindow):
             for line in axis.lines:
                 line.set_antialiased(False)
                 line.set_snap(True)
+                if hasattr(line, '_tma_curve_uid'):
+                    curve_lines[line._tma_curve_uid] = line
             for annotation in axis.texts:
                 annotation.set_fontfamily(PLOT_FONTS)
                 annotation.set_fontsize(max(8, 14*scale))
@@ -1134,7 +1273,7 @@ class ClassicMainWindow(MainWindow):
         self.figure.text(.996, .017, "Power By ZzzHe", ha="right", fontsize=20*scale, fontfamily="Times New Roman")
         if self._is_overlay(active.key): active.setWindowTitle(options["window_name"] or self._overlay_title(active.key))
         for curve, x, y in self._plot_artists:
-            line = next((line for line in self.axes[curve.axis].lines if getattr(line, "_tma_curve_uid", None) == curve.uid), None)
+            line = curve_lines.get(curve.uid)
             if line is not None:
                 spacing = options["graph_symbol_spacing"][curve.axis]
                 line.set_markevery(max(1, len(x)//{"coarse": 20, "medium": 60, "fine": 120, "every": max(1, len(x))}[spacing]))
@@ -1145,7 +1284,7 @@ class ClassicMainWindow(MainWindow):
             if mode and background["grid"] == "legacy":
                 axis.grid(True, axis="both", which="both" if mode == 2 else "major", color="#b7b7b7", lw=.4)
         render(base, background)
-        render_legend(self, base, options, PLOT_FONTS, scale)
+        render_legend(self, base, options, PLOT_FONTS, scale, curve_lines)
         if options["secondary_x"] and self.domain in ("temperature", "time") and curves:
             from .secondary_axis import add_secondary_axis
             add_secondary_axis(base,curves[0],self.domain,PLOT_FONTS,scale,display_x_offset=self.display_x_offset(curves[0]))
@@ -1241,7 +1380,7 @@ class ClassicMainWindow(MainWindow):
                 and not self.range_enabled.isChecked() and not self.toolbar.mode and 0 in self.axes):
             legend = self.axes[0].get_legend()
             if legend is not None and legend.get_visible() and event.x is not None and event.y is not None:
-                bounds = legend.get_window_extent(self.canvas.get_renderer())
+                bounds = self._legend_bounds(legend)
                 if bounds.contains(event.x, event.y):
                     if getattr(event, "dblclick", False):
                         self.edit_legend_options(); return
@@ -1254,6 +1393,13 @@ class ClassicMainWindow(MainWindow):
                 axis=self.axis_at_position(event.x,event.y)
                 if isinstance(axis,int):self.select_plot_axis(axis);return
         MainWindow.result_press(self, event)
+
+    def _legend_bounds(self, legend):
+        # The legend frame receives its final rectangle during every draw,
+        # even with borders disabled. Querying the layout box again here
+        # would rerun the automatic placement search across every curve.
+        self.canvas.pick_renderer()
+        return legend.get_frame().get_bbox()
 
     def result_motion(self, event):
         from .legend import apply_anchor, moved_anchor
@@ -1388,7 +1534,9 @@ class ClassicMainWindow(MainWindow):
 
     def show_plot_context_menu(self, doc, point):
         if self.active_document() is not doc:
-            self.mdi.setActiveSubWindow(doc); self.document_activated(doc)
+            self.mdi.setActiveSubWindow(doc)
+            if self._last_document is not doc:
+                self.document_activated(doc)
         from .ui_size import canvas_point
         self._context_point = canvas_point(doc.canvas, point)
         if self.current_measurement() is not None:
@@ -1407,7 +1555,7 @@ class ClassicMainWindow(MainWindow):
             return
         legend = self.axes.get(0).get_legend() if 0 in self.axes else None
         if (self._is_overlay(doc.key) and legend is not None and legend.get_visible()
-                and legend.get_window_extent(doc.canvas.get_renderer()).contains(*self._context_point)):
+                and self._legend_bounds(legend).contains(*self._context_point)):
             self.edit_legend_options(); return
         selected_axis = self.axis_at_position(*self._context_point)
         if selected_axis is not None:
@@ -1434,10 +1582,14 @@ class ClassicMainWindow(MainWindow):
         return pending if any(editor.entry is pending for editor in self._measurement_artists) else None
 
     def result_annotation_at(self, x, y):
+        if not self._result_annotations and not self._measurement_artists:
+            return None
         from matplotlib.text import Text
-        self.canvas.draw()
-        renderer = self.canvas.get_renderer()
+        from .label_text import EndpointAnnotation
+        renderer = self.canvas.pick_renderer()
         for entry, annotation in reversed(self._result_annotations):
+            if isinstance(annotation, EndpointAnnotation) and not annotation._check_xy(renderer):
+                continue
             if annotation.get_visible() and annotation.get_text() and Text.get_window_extent(annotation, renderer).expanded(1.05, 1.2).contains(x, y):
                 return entry, annotation
         for editor in reversed(self._measurement_artists):
@@ -1669,22 +1821,33 @@ class ClassicMainWindow(MainWindow):
         dialog.show()
         return dialog
 
-    _MISSING_MASS = "未读取到M，暂未生成"
+    _MISSING_MASS = "提示：未读取到M，暂未生成"
 
     def closeEvent(self, event):
         self._clear_quick_note()
         super().closeEvent(event)
+        if event.isAccepted():
+            self._exposed_plots.clear()
+            for doc in self.documents.values():
+                # Closing the main window bypasses individual document close
+                # handlers. Never initialize a hidden canvas during shutdown.
+                canvas = doc.widget().canvas
+                if canvas is not None:
+                    canvas.retire()
 
     def _clear_quick_note(self):
         job, self._quick_note_job = self._quick_note_job, None
         if job is not None:
             job.cancel()
             job.deleteLater()
-        if self._quick_note_timer is not None:
-            self._quick_note_timer.stop()
-            if self._MISSING_MASS in self.windowTitle():
-                # Qt restores the active MDI file name after the base title.
-                self.setWindowTitle(f"{APP_NAME} {__version__}")
+        if self._title_notice is not None:
+            self._title_notice.clear()
+
+    def show_title_notice(self, message):
+        if self._title_notice is None:
+            from .title_notice import TitleNotice
+            self._title_notice = TitleNotice(self)
+        self._title_notice.present(message)
 
     def quick_note(self):
         if not self.member_active or self._closing:
@@ -1701,12 +1864,7 @@ class ClassicMainWindow(MainWindow):
 
     def _place_quick_note(self, curve, mass):
         if mass is None:
-            if self._quick_note_timer is None:
-                self._quick_note_timer = QTimer(self)
-                self._quick_note_timer.setSingleShot(True)
-                self._quick_note_timer.timeout.connect(self._clear_quick_note)
-            self.setWindowTitle(f"{self.windowTitle()}    {self._MISSING_MASS}")
-            self._quick_note_timer.start(8000)
+            self.show_title_notice(self._MISSING_MASS)
             return
         from .mass_lookup import format_note_text
         text = format_note_text(mass)
@@ -2191,11 +2349,11 @@ class ClassicMainWindow(MainWindow):
 
     def _release_closed_plot(self, doc):
         """Detach controller references before a canvas is deleted by Qt."""
-        if self.figure is doc.figure:
-            self._clear_quick_note()
+        self._exposed_plots.pop(doc.key, None)
         self.invalidate_import_mass_targets({doc.key})
         if self._last_document is doc:self._last_document=None
-        if self.figure is not doc.figure:return
+        if self.canvas is None or self.canvas is not doc._surface.canvas:return
+        self._clear_quick_note()
         if hasattr(self,'_plot_resize_timer'):self._plot_resize_timer.stop()
         if hasattr(self,'span'):
             self.span.disconnect_events()
@@ -2790,13 +2948,21 @@ class ClassicMainWindow(MainWindow):
     def axis_at_position(self, x, y):
         """Hit actual tick numbers/axis titles and frame edges, in canvas pixels."""
         if not self._plot_artists: return None
-        self.canvas.draw()
-        renderer = self.canvas.get_renderer()
-        for index, axis in self.axes.items():
-            for text in [axis.yaxis.label] + axis.get_yticklabels():
-                if text.get_visible() and text.get_text() and text.get_window_extent(renderer).padded(4).contains(x, y): return index
+        renderer = self.canvas.pick_renderer()
         base = self.axes[0]
-        for text in [base.xaxis.label] + base.get_xticklabels():
+        if base.bbox.padded(-7).contains(x, y):
+            return None
+        def labels(axis):
+            # The rendered ticks already have the exact formatter output.
+            # get_ticklabels() recomputes them and marks the figure stale.
+            yield axis.label
+            for tick in axis.get_major_ticks():
+                yield tick.label1
+                yield tick.label2
+        for index, axis in self.axes.items():
+            for text in labels(axis.yaxis):
+                if text.get_visible() and text.get_text() and text.get_window_extent(renderer).padded(4).contains(x, y): return index
+        for text in labels(base.xaxis):
             if text.get_visible() and text.get_text() and text.get_window_extent(renderer).padded(4).contains(x, y): return "x"
         frame = base.bbox
         if frame.x0 <= x <= frame.x1 and abs(y-frame.y0) <= 6: return "x"

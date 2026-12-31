@@ -6,15 +6,43 @@ inner plotting axes, with lower-left origin, independent of data-axis units.
 """
 from matplotlib.lines import Line2D
 from matplotlib.legend import Legend
+from matplotlib.offsetbox import TextArea
 from types import MethodType
 from .graph_options import render_style
+
+
+def _measure_for_draw(box, target):
+    # The packers ask the same label for its width and descent several times
+    # while positioning a single legend. Its text and font stay fixed until
+    # this paint finishes, including the baseline of a multi-line caption.
+    bounds = None
+    def measure(renderer):
+        nonlocal bounds
+        if renderer is not target:
+            return TextArea.get_bbox(box, renderer)
+        if bounds is None:
+            bounds = TextArea.get_bbox(box, renderer)
+        return bounds
+    return measure
 
 
 def _draw_cached(legend,renderer):
     previous=legend._tma_draw_positions
     legend._tma_draw_positions={}
-    try:return Legend.draw(legend,renderer)
-    finally:legend._tma_draw_positions=previous
+    measured = []
+    try:
+        if legend.get_visible():
+            for box in legend._tma_text_boxes:
+                if 'get_bbox' not in vars(box):
+                    box.get_bbox = _measure_for_draw(box, renderer)
+                    measured.append(box)
+        return Legend.draw(legend,renderer)
+    finally:
+        # Neither a renderer nor a stale extent may survive this draw. Leave
+        # external extent requests, export and the next frame independent.
+        for box in measured:
+            del box.get_bbox
+        legend._tma_draw_positions=previous
 
 
 def _find_cached(legend,width,height,renderer,*args,**kwargs):
@@ -32,6 +60,7 @@ def cache_draw_positions(legend):
     """Avoid repeated full-curve scans inside our own standard legends only."""
     if type(legend) is Legend and not hasattr(legend,'_tma_draw_positions'):
         legend._tma_draw_positions=None
+        legend._tma_text_boxes = tuple(box for box in legend.findobj(TextArea) if type(box) is TextArea)
         legend.draw=MethodType(_draw_cached,legend)
         legend._find_best_position=MethodType(_find_cached,legend)
     return legend
@@ -49,7 +78,7 @@ def apply_anchor(legend, axis, anchor):
     legend.set_bbox_to_anchor((anchor["x"], anchor["y"]), transform=axis.transAxes)
 
 
-def render_legend(owner, base, options, fonts, scale):
+def render_legend(owner, base, options, fonts, scale, lines=None):
     previous = base.get_legend()
     if previous is not None: previous.remove()
     captions, handles = [], []
@@ -57,7 +86,8 @@ def render_legend(owner, base, options, fonts, scale):
         # The legacy whole-row visibility field remains for older sessions.
         # New Curves-page checkboxes only affect custom text.
         if not curve.show_legend: continue
-        line = next((line for line in owner.axes[curve.axis].lines if getattr(line, "_tma_curve_uid", None) == curve.uid), None)
+        line = (lines.get(curve.uid) if lines is not None else
+                next((line for line in owner.axes[curve.axis].lines if getattr(line, "_tma_curve_uid", None) == curve.uid), None))
         if line is None: continue
         pieces = []
         if options["legend_file"] and curve.display_filename: pieces.append(curve.display_filename)

@@ -20,6 +20,8 @@ def recolor(color, key):
 
 
 def stylesheet(source, key):
+    if key == 'pink' or '#' not in source:
+        return source
     return re.sub(r'#[0-9a-fA-F]{6}\b', lambda match: recolor(match.group(), key), source)
 
 
@@ -40,6 +42,28 @@ def _load(cancelled, path):
             if isinstance(key, str) and key in {row[0] for row in CHOICES}: return key
         except (OSError, ValueError, AttributeError): pass
     return 'pink'
+
+
+class StartupTheme:
+    """Read once while the shell loads, without waiting for profile I/O."""
+    def __init__(self, parent):
+        from .service_jobs import ServiceJob
+        self.result = None
+        self.job = ServiceJob(_load, (_path(),), parent)
+        self.job.done.connect(self._remember)
+        self.job.start()
+
+    def _remember(self, event):
+        self.result = event
+
+    def apply_initial(self, app, original):
+        # The event loop normally hasn't started yet. A slow read can still
+        # finish through the menu's normal, revision-checked callback later.
+        self.job.drain()
+        key = (self.result or {}).get('value', 'pink')
+        app.setStyleSheet(stylesheet(original, key))
+        if key != 'pink':
+            app.setPalette(_palette(key))
 
 
 def _save(cancelled, path, key):
@@ -66,33 +90,59 @@ def _save(cancelled, path, key):
     return key
 
 
-def apply(owner, key):
-    global _active
-    from PySide6.QtGui import QColor, QBrush, QPalette
-    from PySide6.QtWidgets import QApplication
-    from .theme import CUTE_STYLE, PastelMdiArea, cute_palette
-    _active = key
-    app = QApplication.instance()
-    app.setStyleSheet(stylesheet(CUTE_STYLE, key))
+def _palette(key):
+    from PySide6.QtGui import QColor, QPalette
+    from .theme import cute_palette
     palette = cute_palette()
     for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
         for role in QPalette.ColorRole:
             if role in (QPalette.ColorRole.NoRole, QPalette.ColorRole.NColorRoles): continue
             palette.setColor(group, role, QColor(recolor(palette.color(group, role).name(), key)))
-    app.setPalette(palette)
+    return palette
+
+
+def apply(owner, key):
+    global _active
+    from PySide6.QtGui import QColor, QBrush
+    from PySide6.QtWidgets import QApplication
+    from .theme import CUTE_STYLE, PastelMdiArea
+    _active = key
+    app = QApplication.instance()
+    # Qt re-polishes every widget even when passed its existing stylesheet.
+    # The startup settings callback usually returns the already displayed one.
+    style = stylesheet(CUTE_STYLE, key)
+    if app.styleSheet() != style:
+        app.setStyleSheet(style)
+    palette = _palette(key)
+    if app.palette() != palette:
+        app.setPalette(palette)
     for widget in app.topLevelWidgets():
+        if getattr(widget, '_closing', False):
+            continue
         original = widget.property('tma-theme-original')
         if original is None:
             original = widget.styleSheet()
             widget.setProperty('tma-theme-original', original)
-        widget.setStyleSheet(stylesheet(original, key))
-        widget.setPalette(palette)
+        style = stylesheet(original, key)
+        if widget.styleSheet() != style:
+            widget.setStyleSheet(style)
+        if widget.palette() != palette:
+            widget.setPalette(palette)
+    if not getattr(owner, '_command_style_ready', False):
+        # Settle toolbar margins once, including when the startup stylesheet
+        # already matched and Qt skipped the full window's initial re-polish.
+        for button in getattr(owner, '_command_buttons', ()):
+            button_style = button.style()
+            button_style.unpolish(button)
+            button_style.polish(button)
+            button.updateGeometry()
+        owner._command_style_ready = True
     for area in owner.findChildren(PastelMdiArea):
         area.setBackground(QBrush(QColor(recolor('#faf3fc', key))))
         area.viewport().update()
 
 
-def add_menu(owner, settings):
+def add_menu(owner, settings, startup=None):
     from PySide6.QtGui import QActionGroup
     from PySide6.QtCore import QTimer
     from .service_jobs import ServiceJob
@@ -133,12 +183,18 @@ def add_menu(owner, settings):
         group.addAction(action); actions[key] = action
         action.triggered.connect(lambda checked=False, value=key: choose(value))
     sync(_active)
-    load = ServiceJob(_load, (path,), owner)
+    load = startup.job if startup is not None else ServiceJob(_load, (path,), owner)
+    load.setParent(owner)
     def loaded(event):
-        if state['revision'] == 0 and not event.get('error'):
+        if not getattr(owner, '_closing', False) and state['revision'] == 0 and not event.get('error'):
             key = event['value']; apply(owner, key); sync(key)
         load.deleteLater()
-    load.done.connect(loaded)
-    QTimer.singleShot(0, load, load.start)
+    if startup is not None and startup.result is not None:
+        sync(startup.result.get('value', 'pink'))
+        QTimer.singleShot(0, menu, lambda: loaded(startup.result))
+    else:
+        load.done.connect(loaded)
+        if startup is None:
+            QTimer.singleShot(0, load, load.start)
     owner.color_theme_menu = menu
     return menu

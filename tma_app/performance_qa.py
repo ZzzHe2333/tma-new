@@ -1,6 +1,7 @@
 """Source/frozen stress checks using real curves and isolated plain workers."""
 from pathlib import Path
 import hashlib
+import tempfile
 import json
 import threading
 import time
@@ -31,10 +32,13 @@ def verify(window,output,paths):
     try:
         window.import_files(paths*4,synchronous=True,batch_results=False);settle()
         assert len(window.documents)==8
-        renderers=[doc.canvas.renderer for doc in window.documents.values() if hasattr(doc.canvas,'renderer')]
+        # Accessing doc.canvas builds the lazy canvas and would invalidate this check.
+        initialized=[doc.widget().canvas for doc in window.documents.values() if doc.widget().canvas is not None]
+        assert initialized == [window.canvas] and initialized[0].plot_ready
+        renderers=[canvas.renderer for canvas in initialized if hasattr(canvas,'renderer')]
         assert len(renderers)==1
-        assert sum(bool(doc.canvas.plot_ready) for doc in window.documents.values())==1
-        report['initial_import']={'documents':8,'renderers':len(renderers),'renderer_bytes':sum(np.asarray(renderer.buffer_rgba()).nbytes for renderer in renderers)}
+        report['initial_import']={'documents':8,'canvases':len(initialized),'renderers':len(renderers),'renderer_bytes':sum(np.asarray(renderer.buffer_rgba()).nbytes for renderer in renderers)}
+        del initialized,renderers
         report['checks'].append('unvisited_documents_have_no_blank_renderer')
         MainWindow.redraw,FigureCanvasQTAgg.draw=rebuilt,drawn
         started=time.perf_counter()
@@ -71,10 +75,44 @@ def verify(window,output,paths):
         report['checks'].append('legend_search_reused_only_within_draw_pixels_exact_to_stock')
         window.start_point_measurement('dimension_change');window.confirm_measurement();settle()
         values=json.loads(json.dumps(window.results[-1]['values']))
+        pixels=np.asarray(window.canvas.buffer_rgba()).copy()
         draws.clear()
-        for _ in range(5):window.redraw();QApplication.processEvents()
-        assert len(draws)==10 and values==window.results[-1]['values']
-        report['annotated_redraw_5']={'canvas_draws':len(draws)}
+        for index in range(5):
+            window.redraw();QApplication.processEvents()
+            assert len(draws)==index+1, {'redraws':index+1,'canvas_draws':len(draws)}
+            assert values==window.results[-1]['values']
+            np.testing.assert_array_equal(np.asarray(window.canvas.buffer_rgba()),pixels)
+        report['annotated_redraw_5']={'canvas_draws':len(draws),'pixels_equal':True}
+        draws.clear()
+        x,y=window.axes[0].transAxes.transform((.25,.25))
+        for _ in range(10):
+            window.result_annotation_at(x,y)
+            window.axis_at_position(x,y)
+        assert not draws, len(draws)
+        report['checks'].append('clean_hit_tests_do_not_redraw')
+        report['vector_exports']={}
+        for ext in ('svg','pdf'):
+            with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+                target=Path(tmp)/('plot.'+ext)
+                window.write_plot(target)
+                content=target.read_bytes()
+                if ext=='svg':
+                    from xml.etree import ElementTree
+                    assert ElementTree.fromstring(content).tag.endswith('}svg')
+                else:
+                    assert content.startswith(b'%PDF-') and content.rstrip().endswith(b'%%EOF')
+                assert len(content)>1000
+                report['vector_exports'][ext]=len(content)
+            settle()
+            assert not window.canvas._draw_pending
+            np.testing.assert_array_equal(np.asarray(window.canvas.buffer_rgba()),pixels)
+            # Check that the next edit, even without a resize, actually reaches Qt.
+            note=window.axes[0].text(.25,.25,'QA',transform=window.axes[0].transAxes)
+            window.canvas.draw_idle();settle()
+            assert not np.array_equal(np.asarray(window.canvas.buffer_rgba()),pixels)
+            note.remove();window.canvas.draw_idle();settle()
+            np.testing.assert_array_equal(np.asarray(window.canvas.buffer_rgba()),pixels)
+        report['checks'].append('svg_pdf_followed_by_visible_label_edit')
         window.grab().save(str(output.with_suffix('.plot.png')))
         report['checks'].append('annotation_layout_reuses_renderer_values_unchanged')
         entered=threading.Event();requests=[]
