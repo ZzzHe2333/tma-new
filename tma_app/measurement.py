@@ -139,8 +139,8 @@ def point_values(x, y, kind, indices, positions=None, manual_y=None):
     return result
 
 
-def initial_indices(curve, domain, kind,config=None):
-    x, y = curve.xy(domain)
+def initial_indices(curve, domain, kind, config=None, *, xy=None):
+    x, y = curve.xy(domain) if xy is None else xy
     if kind in ('slope','interval_area'):
         from .data_limits import segments
         section=max(segments(curve.active_rows),key=lambda s:s.stop-s.start)
@@ -221,7 +221,7 @@ def point_entry(curve, domain, kind, indices, x, y, positions=None, *, confirmed
 
 class MeasurementArtists:
     """A small set of mutable Matplotlib artists; drag updates avoid clearing axes."""
-    def __init__(self,axis,curve,entry,domain,display_x_offset=0.):
+    def __init__(self, axis, curve, entry, domain, display_x_offset=0., *, plot_xy=None):
         self.axis, self.curve, self.entry, self.domain = axis, curve, entry, domain
         previous = set(axis.get_children()) if not entry["interactive"].get("confirmed", True) else None
         self.display_x_offset=float(display_x_offset)
@@ -233,7 +233,13 @@ class MeasurementArtists:
             from dataclasses import replace
             source = replace(curve, offset=entry["transform"]["offset"])
             self.display_y_shift = curve.display_y_offset(curve.offset - source.offset)
-        self.x, self.y = source.xy(domain)
+        # Reuse the displayed samples only within this plot. A dimension
+        # marker from a differently offset single graph needs its own Y values.
+        if source is curve and plot_xy is not None:
+            self.x, self.y = (a.view() for a in plot_xy)
+            self.x.flags.writeable = self.y.flags.writeable = False
+        else:
+            self.x, self.y = source.xy(domain)
         self.point_channels,self.point_signal_error=({},None)
         if entry["kind"] in CURVE_VALUE_KINDS+PEAK_ONSET_KINDS+INTEGRATION_KINDS:
             from .point_labels import channels

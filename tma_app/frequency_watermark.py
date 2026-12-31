@@ -22,19 +22,26 @@ def _locations(width, height):
     return (positions // cols) * 8, (positions % cols) * 8
 
 
-def _blocks(rgb, locations):
+def _tiles(image, locations):
+    """Gather the 384 sampled blocks in acquisition order, in a small strip."""
     yy, xx = locations
-    return rgb[yy[:, None, None] + np.arange(8)[None, :, None],
-               xx[:, None, None] + np.arange(8)[None, None, :], :]
+    boxes = [(x, y, x + 8, y + 8) for x, y in zip(xx.tolist(), yy.tolist())]
+    strip = Image.new('RGBA' if image.mode == 'RGBA' else 'RGB', (8, 8 * len(boxes)))
+    for i, box in enumerate(boxes):
+        strip.paste(image.crop(box), (0, 8 * i))
+    blocks = np.asarray(strip.convert('RGB'), dtype=np.float32).reshape(-1, 8, 8, 3)
+    return boxes, strip, blocks
 
 
 def _embed_legacy(image, machine_code=None):
     locations = _locations(*image.size)
     if locations is None:
         return image.copy()
-    alpha = image.getchannel('A') if 'A' in image.getbands() else None
-    rgb = np.asarray(image.convert('RGB'), dtype=np.float32).copy()
-    blocks = _blocks(rgb, locations)
+    # Only the sampled pixels need floating-point storage, even for 300 dpi
+    # charts. Preserve the source image and alpha outside and inside the tiles.
+    result = image.convert('RGBA' if 'A' in image.getbands() else 'RGB')
+    result.info.clear()
+    boxes, strip, blocks = _tiles(result, locations)
     luminance = blocks @ np.array([.299, .587, .114], dtype=np.float32)
     coefficients = dctn(luminance, axes=(-2, -1), norm='ortho')
     def encode(bits, first, second):
@@ -52,19 +59,19 @@ def _embed_legacy(image, machine_code=None):
             encode(bits, (1, 4), (4, 1))
     delta = idctn(coefficients, axes=(-2, -1), norm='ortho') - luminance
     updated = np.clip(np.rint(blocks + delta[..., None]), 0, 255)
-    yy, xx = locations
-    rgb[yy[:, None, None] + np.arange(8)[None, :, None],
-        xx[:, None, None] + np.arange(8)[None, None, :], :] = updated
-    result = Image.fromarray(rgb.astype(np.uint8), 'RGB')
-    if alpha is not None: result.putalpha(alpha)
+    encoded = Image.fromarray(updated.astype(np.uint8).reshape(-1, 8, 3))
+    if strip.mode == 'RGBA':
+        encoded.putalpha(strip.getchannel('A'))
+    for i, box in enumerate(boxes):
+        result.paste(encoded.crop((0, 8 * i, 8, 8 * (i + 1))), box)
     return result
 
 
 def _detect_legacy(image, *, extract_machine=False):
     locations = _locations(*image.size)
     if locations is None: return dict(detected=False, score=0.)
-    rgb = np.asarray(image.convert('RGB'), dtype=np.float32)
-    luminance = _blocks(rgb, locations) @ np.array([.299, .587, .114], dtype=np.float32)
+    _, _, blocks = _tiles(image, locations)
+    luminance = blocks @ np.array([.299, .587, .114], dtype=np.float32)
     coefficients = dctn(luminance, axes=(-2, -1), norm='ortho')
     votes = (coefficients[:, 2, 3] > coefficients[:, 3, 2]).reshape(3, 128)
     bits = votes.sum(axis=0) >= 2

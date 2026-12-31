@@ -84,28 +84,21 @@ def describe_action(name, caption):
     return ACTION_HELP.get(name, f'{caption}：打开对应功能，按窗口中的文件选择与参数提示进行操作。')
 
 
-def install(application):
-    if getattr(application, '_tma_help_filter', None) is not None: return
-    from PySide6.QtCore import QObject, QEvent, Qt
-    from PySide6.QtWidgets import QAbstractButton, QToolButton, QMenu
-    class HelpFilter(QObject):
-        def eventFilter(self, target, event):
-            if event.type() == QEvent.Type.Show:
-                if isinstance(target, QMenu): target.setToolTipsVisible(True)
-                if isinstance(target, QAbstractButton) and not target.toolTip():
-                    action = target.defaultAction() if isinstance(target, QToolButton) else None
-                    text = target.text().replace('&', '').strip().rstrip('… .')
-                    help_text = action.toolTip() if action is not None else ''
-                    if not help_text:
-                        help_text = BUTTON_HELP.get(text)
-                        if help_text is None:
-                            if text.startswith('Y') and text[1:].isdigit(): help_text = '选择此 Y 轴，查看或设置该轴上的信号与曲线。'
-                            elif text.startswith(('选择', '打开文件')): help_text = '打开选择窗口，手动选择本项需要的文件或文件夹。'
-                            elif text.startswith(('导出', '出图')): help_text = f'{text}：选择保存位置，输出当前选择的数据或图像。'
-                            elif text.startswith('复制'): help_text = '把当前选择的内容复制到剪贴板，可粘贴到其他应用。'
-                            elif text: help_text = f'{target.window().windowTitle()}：{text}。操作范围以当前窗口的选项为准。'
-                    if help_text: target.setToolTip(help_text)
-                    target.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
-            return False
-    application._tma_help_filter = HelpFilter(application)
-    application.installEventFilter(application._tma_help_filter)
+def add_button_help(target):
+    """Supply missing help when the shared display filter shows a button."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QToolButton
+    action = target.defaultAction() if isinstance(target, QToolButton) else None
+    text = target.text().replace('&', '').strip().rstrip('… .')
+    help_text = action.toolTip() if action is not None else ''
+    if not help_text:
+        help_text = BUTTON_HELP.get(text)
+        if help_text is None:
+            if text.startswith('Y') and text[1:].isdigit(): help_text = '选择此 Y 轴，查看或设置该轴上的信号与曲线。'
+            elif text.startswith(('选择', '打开文件')): help_text = '打开选择窗口，手动选择本项需要的文件或文件夹。'
+            elif text.startswith(('导出', '出图')): help_text = f'{text}：选择保存位置，输出当前选择的数据或图像。'
+            elif text.startswith('复制'): help_text = '把当前选择的内容复制到剪贴板，可粘贴到其他应用。'
+            elif text: help_text = f'{target.window().windowTitle()}：{text}。操作范围以当前窗口的选项为准。'
+    if help_text:
+        target.setToolTip(help_text)
+    target.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)

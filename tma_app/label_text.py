@@ -1,12 +1,34 @@
 """Editable plot captions. Keep the generated measurement text available separately."""
 from matplotlib.text import Annotation, Text
+from matplotlib.patches import ConnectionStyle, Rectangle
 from matplotlib.transforms import Affine2D, Bbox
+
+
+class _LabelLink(ConnectionStyle.Arc3):
+    """Keep the clipping rectangle fixed only for one arrow calculation."""
+
+    def _in_patch(self, patch):
+        # Arc3 tests many points to find the boundary of the caption. Avoid
+        # rebuilding the very same rectangle transform for each test. Custom
+        # boxes, and backends without the matching radius API, stay native.
+        if type(patch) is Rectangle and hasattr(patch, '_process_radius'):
+            contains = patch.get_path().contains_point
+            transform = patch.get_transform()
+            radius = patch._process_radius(None)
+            return lambda xy: contains(xy, transform, radius)
+        return super()._in_patch(patch)
 
 
 class ResultAnnotation(Annotation):
     _custom_text = None
     _markdown = False
     _block = None
+
+    def __init__(self, *args, **kwargs):
+        arrow = kwargs.get("arrowprops")
+        if arrow and "connectionstyle" not in arrow and "patchA" not in arrow and "patchB" not in arrow:
+            kwargs["arrowprops"] = dict(arrow, connectionstyle=_LabelLink())
+        super().__init__(*args, **kwargs)
 
     def generated_text(self):
         text = self.get_text()

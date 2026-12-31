@@ -15,7 +15,7 @@ from PySide6.QtGui import QAction, QColor, QKeySequence, QFontDatabase, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFileDialog, QTreeWidget, QTreeWidgetItem, QSplitter,
-    QTabWidget, QTableView, QTableWidget, QTableWidgetItem, QHeaderView,
+    QTabWidget, QTableView, QHeaderView, QStyledItemDelegate,
     QPlainTextEdit, QComboBox, QDoubleSpinBox, QSpinBox, QFormLayout,
     QGroupBox, QMessageBox, QColorDialog, QScrollArea, QCheckBox,QDialog,
 )
@@ -95,12 +95,142 @@ class DataModel(QAbstractTableModel):
             return labels[section]
 
 
+class ResultModel(QAbstractTableModel):
+    """Show the existing analysis records without copying them into five cells."""
+
+    columns = ("文件", "分析", "X 区间", "结果", "信号 / 处理")
+    titles = {
+        "signal_max": "信号最大", "signal_change": "信号变化", "dimension_change": "尺寸变化",
+        "height_change": "高度差", "note": "批注", "curve_value": "曲线值于X轴",
+        "curve_value_y": "曲线值于Y轴", "alpha_at_x": "Alpha于X", "alpha_secant": "Alpha X1至X2",
+        "alpha_fit": "拟合Alpha X1至X2", "step_transition": "步阶转变", "glass_transition": "玻璃化转变",
+        "peak_max": "峰最大", "onset_point": "始点", "peak_linear": "线性峰值积分",
+        "peak_sigmoid": "水平S形峰值积分", "interval_area": "独立区间面积",
+    }
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = ()
+        self._values = {}
+
+    def replace(self, results, *, visible):
+        # The controller mutates its list in place. Announce only the size
+        # change to Qt, keeping the selection on surviving rows.
+        rows = tuple(results)
+        if not visible:
+            # dataChanged makes ResizeToContents inspect a hidden table too.
+            self.beginResetModel()
+            self.rows = rows
+            self._values.clear()
+            self.endResetModel()
+            return
+        old, new = len(self.rows), len(rows)
+        if new > old:
+            self.beginInsertRows(QModelIndex(), old, new - 1)
+        elif new < old:
+            self.beginRemoveRows(QModelIndex(), new, old - 1)
+        self.rows = rows
+        self._values.clear()
+        if new > old:
+            self.endInsertRows()
+        elif new < old:
+            self.endRemoveRows()
+        shared = min(old, new)
+        if shared:
+            self.dataChanged.emit(self.index(0, 0), self.index(shared - 1, len(self.columns) - 1))
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.columns)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.DisplayRole:
+            if orientation == Qt.Orientation.Vertical:
+                return str(section + 1)
+            if 0 <= section < len(self.columns):
+                return self.columns[section]
+
+    @staticmethod
+    def format_values(values):
+        return "; ".join(f"{k}={v:.7g}" if isinstance(v, (float, int)) else f"{k}={v}"
+                         for k, v in values.items())
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return None
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        row, col = index.row(), index.column()
+        entry = self.rows[row]
+        if role == Qt.ItemDataRole.ToolTipRole:
+            # Profiles can hold thousands of points. Format the details only
+            # for the record the user is actually inspecting.
+            return json.dumps(entry, ensure_ascii=False, indent=2)
+        if col == 0:
+            return entry["file"]
+        if col == 1:
+            return self.titles.get(entry["kind"], entry["kind"])
+        if col == 2:
+            return f"{entry['lo']:.5g} → {entry['hi']:.5g}"
+        if col == 3:
+            if row not in self._values:
+                self._values[row] = self.format_values(entry["values"])
+            return self._values[row]
+        if col == 4:
+            return entry["signal"] + " / " + " → ".join(entry["operations"])
+
+
+class ResultValueDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        # Only abbreviate the rendered cell. The clipboard, tooltip and saved
+        # record still receive the full acquisition profile.
+        model = index.model()
+        if not index.isValid() or not 0 <= index.row() < model.rowCount():
+            return
+        values = model.rows[index.row()]["values"]
+        profile = values.get("area_profile")
+        if isinstance(profile, dict) and isinstance(profile.get("x"), list):
+            option.text = ResultModel.format_values(
+                dict(values, area_profile=f"积分曲线（{len(profile['x'])} 个采样点）"))
+
+
+class ResultTable(QTableView):
+    def __init__(self):
+        super().__init__()
+        self.setModel(ResultModel(self))
+        self.setItemDelegateForColumn(3, ResultValueDelegate(self))
+        self.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.setHorizontalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setResizeContentsPrecision(64)
+        header.setStretchLastSection(True)
+        self._scroll_pending = False
+
+    def rowCount(self):
+        return self.model().rowCount()
+
+    def replace(self, results):
+        # Do not force a hidden results window to lay out all the rows.
+        self._scroll_pending = not self.isVisible()
+        self.model().replace(results, visible=not self._scroll_pending)
+        if not self._scroll_pending:
+            self.scrollToBottom()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._scroll_pending:
+            self._scroll_pending = False
+            self.scrollToBottom()
+
+
 class MainWindow(QMainWindow):
     membership_changed = QtSignal(bool)
 
     def __init__(self):
-        from .ui_help import install as install_help
-        install_help(QApplication.instance())
         from .ui_size import install_runtime
         install_runtime(QApplication.instance())
         from .machine_environment import snapshot as warm_local_environment
@@ -447,11 +577,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.metadata, "样本信息 / 方法")
         center.addWidget(self.tabs)
         bottom = QTabWidget()
-        self.result_table = QTableWidget(0, 5)
-        self.result_table.setHorizontalHeaderLabels(["文件", "分析", "X 区间", "结果", "信号 / 处理"])
-        self.result_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.result_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.result_table.horizontalHeader().setStretchLastSection(True)
+        self.result_table = ResultTable()
         bottom.addTab(self.result_table, "分析结果")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -1236,7 +1362,8 @@ class MainWindow(QMainWindow):
                                  or (overlay and r["kind"] == "dimension_change")]
                 for result in displayed:
                     if "interactive" in result:
-                        editor = MeasurementArtists(axis,c,result,self.domain,display_x_offset=dx)
+                        editor = MeasurementArtists(axis, c, result, self.domain, display_x_offset=dx,
+                                                    plot_xy=(x, y))
                         self._measurement_artists.append(editor)
                         self._result_annotations.append((result, editor.annotation))
                         self._result_annotations.extend((result, text) for text in editor.details)
@@ -1401,18 +1528,26 @@ class MainWindow(QMainWindow):
                                   for dx in (8, -width - 8, width + 16, -2 * width - 16)]
                 else:
                     candidates = [(dx, dy) for dy in (18, 75, -65, 135, -125, 195, -185, 250) for dx in (12, -140, 150, -270, 280)]
-                chosen = None
+                # These captions use fixed-size text and a display-space
+                # offset. Try the other positions by translating one extent,
+                # without rebuilding the arrow and text up to 40 times.
+                first = candidates[0]
+                first_box = None
+                chosen = candidates[-1] if reference else first
                 for offset in candidates:
-                    annotation.xyann = offset
-                    annotation.update_positions(renderer)
-                    box = Text.get_window_extent(annotation, renderer).expanded(1.04, 1.12)
+                    if first_box is None:
+                        annotation.xyann = offset
+                        annotation.update_positions(renderer)
+                        box = Text.get_window_extent(annotation, renderer).expanded(1.04, 1.12)
+                        if annotation.anncoords == "offset points":
+                            first_box = box
+                            px = self.figure.dpi / 72
+                    else:
+                        box = first_box.translated((offset[0]-first[0])*px, (offset[1]-first[1])*px)
                     inside = box.x0 >= bounds.x0 + 4 and box.x1 <= bounds.x1 - 4 and box.y0 >= bounds.y0 + 4 and box.y1 <= bounds.y1 - 4
                     if inside and not any(box.overlaps(other) for other in occupied):
                         chosen = offset; break
-                if chosen is not None:
-                    annotation.xyann = chosen
-                elif not reference:
-                    annotation.xyann = (12, 18)
+                annotation.xyann = chosen
             annotation.update_positions(renderer)
             if result["kind"] == "note":
                 self._fit_note(annotation, renderer)
@@ -1607,17 +1742,7 @@ class MainWindow(QMainWindow):
             self.warn("\n".join(failures))
 
     def refresh_results(self):
-        self.result_table.setRowCount(len(self.results))
-        for row, entry in enumerate(self.results):
-            values = "; ".join(f"{k}={v:.7g}" if isinstance(v, (float, int)) else f"{k}={v}" for k, v in entry["values"].items())
-            title = {"signal_max": "信号最大", "signal_change": "信号变化", "dimension_change": "尺寸变化", "height_change": "高度差", "note": "批注","curve_value":"曲线值于X轴","curve_value_y":"曲线值于Y轴","alpha_at_x":"Alpha于X","alpha_secant":"Alpha X1至X2","alpha_fit":"拟合Alpha X1至X2","step_transition":"步阶转变","glass_transition":"玻璃化转变","peak_max":"峰最大","onset_point":"始点","peak_linear":"线性峰值积分","peak_sigmoid":"水平S形峰值积分","interval_area":"独立区间面积"}.get(entry["kind"], entry["kind"])
-            cols = [entry["file"], title, f"{entry['lo']:.5g} → {entry['hi']:.5g}", values, entry["signal"] + " / " + " → ".join(entry["operations"])]
-            tooltip = json.dumps(entry, ensure_ascii=False, indent=2)
-            for col, value in enumerate(cols):
-                item = QTableWidgetItem(value)
-                item.setToolTip(tooltip)
-                self.result_table.setItem(row, col, item)
-        self.result_table.scrollToBottom()
+        self.result_table.replace(self.results)
 
     def signed_area_initial_positions(self, curve, fallback):
         if curve.dataset.temperature_index is None:
@@ -1686,8 +1811,8 @@ class MainWindow(QMainWindow):
                 if kind=='peak_sigmoid':
                     from .sigmoidal import validate as validate_sigmoid
                     transition_config['sigmoid']=validate_sigmoid(analysis_config.get('sigmoid'))
-            indices = initial_indices(c, self.domain, kind,transition_config)
             x, y = c.xy(self.domain)
+            indices = initial_indices(c, self.domain, kind, transition_config, xy=(x, y))
             positions=None;initial_target=None
             if kind == 'interval_area':
                 positions = self.signed_area_initial_positions(c, indices)
@@ -2176,7 +2301,6 @@ class MainWindow(QMainWindow):
     def plot_png(self, context=None):
         """Render export-quality PNG bytes without resolving sources or writing files."""
         try:
-            from io import BytesIO
             from contextlib import nullcontext
             figure = self.figure
             from .export_frame import export_frame
@@ -2193,12 +2317,9 @@ class MainWindow(QMainWindow):
                     if doc is None or not isValid(doc) or self.documents.get(doc.key) is not doc: return None
                 heading = self.output_heading(figure=figure, options=options) if hasattr(self, 'output_heading') else nullcontext()
             with heading, export_frame(figure, **frame_style):
-                buffer = BytesIO()
-                figure.savefig(buffer, format='png', dpi=300, facecolor='white',
-                               bbox_inches=figure.bbox_inches.padded(.25),
-                               metadata={'Author': 'Power By ZzzHe', 'Software': 'Power By ZzzHe'})
-                from .image_provenance import stamp_image
-                return stamp_image(buffer.getvalue())
+                from .image_provenance import render_stamped
+                return render_stamped(figure, dpi=300,
+                                      metadata={'Author': 'Power By ZzzHe', 'Software': 'Power By ZzzHe'})
         except Exception:
             return None
 
@@ -2214,13 +2335,9 @@ class MainWindow(QMainWindow):
         from .export_frame import export_frame
         with export_frame(self.figure, **self.export_frame_style()):
             if suffix in ('.png', '.tif', '.tiff'):
-                from io import BytesIO
-                from .image_provenance import stamp_image
-                buffer = BytesIO()
+                from .image_provenance import render_stamped
                 fmt = 'PNG' if suffix == '.png' else 'TIFF'
-                self.figure.savefig(buffer, format=fmt.lower(), dpi=300, facecolor="white",
-                                    bbox_inches=self.figure.bbox_inches.padded(0.25), **options)
-                Path(path).write_bytes(stamp_image(buffer.getvalue(), fmt))
+                Path(path).write_bytes(render_stamped(self.figure, dpi=300, format=fmt, **options))
             else:
                 self.figure.savefig(path, dpi=300, facecolor="white",
                                     bbox_inches=self.figure.bbox_inches.padded(0.25), **options)

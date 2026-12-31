@@ -275,16 +275,22 @@ def fit_window(widget):
 def install_runtime(application):
     if getattr(application, '_tma_size_filter', None) is not None: return
     from PySide6.QtCore import QObject, QEvent, QTimer
-    from PySide6.QtWidgets import QDialog, QMainWindow, QToolBar, QAbstractButton, QToolButton
+    from PySide6.QtWidgets import QDialog, QMainWindow, QToolBar, QAbstractButton, QToolButton, QMenu
     from PySide6.QtCore import QSize
     from shiboken6 import isValid
+    from .ui_help import add_button_help
     import weakref
+    show_event = QEvent.Type.Show
     class SizeFilter(QObject):
         def eventFilter(self, target, event):
-            # This filter sees every event in the application. Mouse moves,
-            # paints and internal layout events need no scale lookup.
-            if event.type() != QEvent.Type.Show:
+            # One application-wide dispatch for both hover help and sizing.
+            # Mouse moves, paints and internal layout events need neither.
+            if event.type() != show_event:
                 return False
+            if isinstance(target, QMenu):
+                target.setToolTipsVisible(True)
+            elif isinstance(target, QAbstractButton) and not target.toolTip():
+                add_button_help(target)
             if isinstance(target, (QToolBar, QAbstractButton)) and not target.property('tma-icons-scaled'):
                 relative = _SCALES[active_icon_size()] / factor()
                 if relative > 1:

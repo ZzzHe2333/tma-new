@@ -390,19 +390,18 @@ def _render_plot(row, plot_format):
               transform=axis.transAxes, va="top", fontsize=10, fontfamily=fonts)
     figure.text(.97, .025, "Power By ZzzHe", ha="right", va="bottom", fontsize=10)
     figure.subplots_adjust(left=.085, right=.96, top=.9, bottom=.12)
-    buffer = BytesIO()
     try:
         from .export_frame import export_frame, frame_color
         from .sample_identity import recognize_sample
         with export_frame(figure, frame_color([recognize_sample(row['name'])])):
-            metadata = ({"Creator": "Power By ZzzHe"} if plot_format == "svg"
-                        else {"Software": "ZzzHe TMA Analysis", "Author": "Power By ZzzHe"})
-            figure.savefig(buffer, format=plot_format, dpi=150, facecolor="white",
-                           bbox_inches=figure.bbox_inches.padded(.25), metadata=metadata)
-        if plot_format == "svg":
-            return buffer.getvalue()
-        from .image_provenance import stamp_image
-        return stamp_image(buffer.getvalue())
+            if plot_format == "svg":
+                with BytesIO() as buffer:
+                    figure.savefig(buffer, format=plot_format, dpi=150, facecolor="white",
+                                   bbox_inches=figure.bbox_inches.padded(.25),
+                                   metadata={"Creator": "Power By ZzzHe"})
+                    return buffer.getvalue()
+            from .image_provenance import render_stamped
+            return render_stamped(figure, dpi=150,
+                                  metadata={"Software": "ZzzHe TMA Analysis", "Author": "Power By ZzzHe"})
     finally:
         figure.clear()
-        buffer.close()

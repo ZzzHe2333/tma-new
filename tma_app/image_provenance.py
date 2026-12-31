@@ -3,7 +3,7 @@
 This is an application origin marker, not a third-party authenticity certificate.
 """
 from datetime import datetime
-from io import BytesIO
+from io import BytesIO, RawIOBase
 import hashlib
 import hmac
 import json
@@ -22,8 +22,16 @@ def local_machine_code():
 
 
 def _pixels(image):
-    rgba = image.convert('RGBA')
-    return hashlib.sha256(str(rgba.size).encode() + rgba.tobytes()).hexdigest()
+    # Same size prefix and RGBA byte order as older exports. Hash in strips
+    # instead of keeping multiple full-resolution copies in memory.
+    digest = hashlib.sha256(str(image.size).encode())
+    rows = max(1, 1024 * 1024 // max(1, image.width * 4))
+    for y in range(0, image.height, rows):
+        strip = image.crop((0, y, image.width, min(y + rows, image.height)))
+        if strip.mode != 'RGBA':
+            strip = strip.convert('RGBA')
+        digest.update(strip.tobytes())
+    return digest.hexdigest()
 
 
 def _signature(record):
@@ -31,12 +39,50 @@ def _signature(record):
     return hmac.new(_KEY, body, hashlib.sha256).hexdigest()
 
 
+class _RasterTarget(RawIOBase):
+    """Borrow Agg's complete RGBA frame until the watermark makes its own copy."""
+
+    image = None
+
+    def write(self, data):
+        view = memoryview(data)
+        if (self.image is not None or view.ndim != 3 or view.shape[2] != 4
+                or view.itemsize != 1 or not view.c_contiguous):
+            raise _UnsupportedFrame()
+        height, width, _ = view.shape
+        self.image = Image.frombuffer('RGBA', (width, height), view.cast('B'), 'raw', 'RGBA', 0, 1)
+        return view.nbytes
+
+
+class _UnsupportedFrame(Exception):
+    pass
+
+
+def render_stamped(figure, *, dpi, format='PNG', metadata=None):
+    """Keep savefig's geometry and export hooks, encode the finished image once."""
+    options = dict(dpi=dpi, facecolor='white', bbox_inches=figure.bbox_inches.padded(.25))
+    with _RasterTarget() as target:
+        try:
+            figure.savefig(target, format='rgba', **options)
+            if target.image is None:
+                raise _UnsupportedFrame()
+        except _UnsupportedFrame:
+            # A backend writing flat bytes or chunks cannot supply frame dimensions.
+            with BytesIO() as stream:
+                figure.savefig(stream, format=format.lower(), metadata=metadata, **options)
+                return stamp_image(stream.getvalue(), format)
+        with target.image as image:
+            return _stamp(image, format, dict(metadata or {}, dpi=(dpi, dpi)))
+
+
 def stamp_image(data, format='PNG'):
-    from . import __version__
     with Image.open(BytesIO(data)) as source:
         source.load()
-        image = source.copy()
-        info = dict(source.info)
+        return _stamp(source, format, source.info)
+
+
+def _stamp(image, format, info):
+    from . import __version__
     now = datetime.now().astimezone()
     from .frequency_watermark import embed
     machine = local_machine_code()

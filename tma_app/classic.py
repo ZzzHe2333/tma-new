@@ -97,7 +97,9 @@ class PlotDocument(QMdiSubWindow):
     closed_document = Signal(object)
 
     def __init__(self, owner, key, title):
-        super().__init__()
+        # Create the child under its final viewport. Reparenting a populated
+        # top-level window reapplies the Qt style tree for every imported file.
+        super().__init__(owner.mdi.viewport())
         self.key = key
         self.curve_uids = None
         self.plot_signature = None
@@ -2246,6 +2248,11 @@ class ClassicMainWindow(MainWindow):
             return
         added = retained = projected = 0
         skipped = []
+        by_curve = {}
+        for result in self.results:
+            if (result.get('kind') == 'dimension_change' and result.get('domain') == self.domain
+                    and result.get('interactive', {}).get('confirmed')):
+                by_curve.setdefault(result.get('curve_id'), []).append(result)
         for curve in curves:
             source = copy(curve)
             source.activate_view(None)
@@ -2253,10 +2260,8 @@ class ClassicMainWindow(MainWindow):
                 if source.derived is not None or source.dataset.signals[source.y_index].unit.replace('μ', 'µ') not in ('µm', 'um'):
                     raise ValueError('非尺寸信号')
                 transform = source.result_transform(self.domain)
-                marked = [r for r in self.results if r.get('kind') == 'dimension_change'
-                          and r.get('curve_id') == source.uid and r.get('domain') == self.domain
-                          and r.get('signal') == source.result_label and r.get('operations') == source.operations
-                          and r.get('interactive', {}).get('confirmed')]
+                marked = [r for r in by_curve.get(source.uid, ())
+                          if r.get('signal') == source.result_label and r.get('operations') == source.operations]
                 originals = [r for r in marked if not r.get('normalized_document') and r['transform'] == transform]
                 normalized = curve.mass_normalization_mg is not None
                 current = curve.result_transform(self.domain)
@@ -2264,16 +2269,19 @@ class ClassicMainWindow(MainWindow):
                                                         for r in marked)):
                     retained += 1
                 else:
-                    indices = initial_indices(source, self.domain, 'dimension_change')
-                    entry = point_entry(source, self.domain, 'dimension_change', indices, *source.xy(self.domain),
+                    xy = source.xy(self.domain)
+                    indices = initial_indices(source, self.domain, 'dimension_change', xy=xy)
+                    entry = point_entry(source, self.domain, 'dimension_change', indices, *xy,
                                         confirmed=True)
                     self.results.append(entry)
+                    by_curve.setdefault(source.uid, []).append(entry)
                     originals = [entry]
                     added += 1
                 if normalized and originals and not any(r.get('normalized_document') == document.key
                                                         and r['transform'] == current for r in marked):
                     copies = normalized_markers(self, document, curve, transform, sources=originals)
                     self.results.extend(copies)
+                    by_curve[source.uid].extend(copies)
                     projected += len(copies)
             except (ValueError, IndexError, ArithmeticError) as exc:
                 skipped.append(f'{curve.dataset.display_name}（{exc}）')
@@ -2283,7 +2291,7 @@ class ClassicMainWindow(MainWindow):
                 record(self, 'analysis', added)
             self.touch()
             self.refresh_results()
-        if added or projected or retained:
+        if added or projected or (retained and not self.show_results.isChecked()):
             with QSignalBlocker(self.show_results):
                 self.show_results.setChecked(True)
             self.redraw()

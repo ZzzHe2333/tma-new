@@ -90,6 +90,34 @@ def verify(window,output,paths):
             window.axis_at_position(x,y)
         assert not draws, len(draws)
         report['checks'].append('clean_hit_tests_do_not_redraw')
+        model = window.result_table.model()
+        assert model.rowCount() == len(window.results) and model.columnCount() == 5
+        index = model.index(model.rowCount()-1, 3)
+        assert index.data() and json.loads(index.data(Qt.ItemDataRole.ToolTipRole))['values'] == values
+        report['checks'].append('result_table_displays_current_values_and_full_details')
+        # Exercise the real frozen Agg/Pillow path. Never record the embedded
+        # machine fields, and only retain the sizes of the temporary exports.
+        from contextlib import closing
+        from .image_provenance import verify_image
+        from PIL import Image
+        report['raster_exports'] = {}
+        with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+            raster_hashes = []
+            for ext in ('png', 'tiff'):
+                target = Path(tmp)/('plot.'+ext)
+                window.write_plot(target)
+                assert verify_image(target)['status'] == 'verified'
+                # A TIFF memory map can keep the temporary file locked on
+                # Windows after Pillow exits its ordinary file context.
+                with closing(Image.open(target)) as image:
+                    assert all(abs(value-300) < .1 for value in image.info['dpi'])
+                    report['raster_exports'][ext] = image.size
+                    raster_hashes.append(hashlib.sha256(image.tobytes()).digest())
+                settle()
+                assert not window.canvas._draw_pending
+                np.testing.assert_array_equal(np.asarray(window.canvas.buffer_rgba()), pixels)
+            assert raster_hashes[0] == raster_hashes[1]
+        report['checks'].append('png_tiff_verified_same_pixels_300dpi_screen_unchanged')
         report['vector_exports']={}
         for ext in ('svg','pdf'):
             with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
